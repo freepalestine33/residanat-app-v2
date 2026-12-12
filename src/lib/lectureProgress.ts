@@ -1,6 +1,6 @@
 import { queueSettingsSync } from './syncEvents';
 
-export type LectureSection = 'overview' | 'cards' | 'quiz' | 'vf';
+export type LectureSection = 'overview' | 'cards' | 'quiz' | 'vf' | 'notes';
 
 /** Card index reached in each lecture, keyed by lecture id. */
 export type LecturePositions = Record<string, number>;
@@ -10,7 +10,7 @@ export type LectureSections = Record<string, LectureSection>;
 export const LECTURE_POSITIONS_KEY = 'sa_lecture_positions_v1';
 export const LECTURE_SECTIONS_KEY = 'sa_lecture_sections_v1';
 
-const SECTIONS: LectureSection[] = ['overview', 'cards', 'quiz', 'vf'];
+const SECTIONS: LectureSection[] = ['overview', 'cards', 'quiz', 'vf', 'notes'];
 
 function isSection(value: unknown): value is LectureSection {
   return typeof value === 'string' && SECTIONS.includes(value as LectureSection);

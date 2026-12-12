@@ -5033,7 +5033,7 @@ textarea::placeholder {
 
 .section-tabs {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 0.35rem;
   margin: 1rem 0;
   padding: 0.38rem;
@@ -5094,6 +5094,12 @@ textarea::placeholder {
   color: var(--accent);
   background: var(--accent-soft);
   border-color: transparent;
+}
+
+@media (max-width: 760px) {
+  .section-tabs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 540px) {

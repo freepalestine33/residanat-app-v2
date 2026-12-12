@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, BookOpenText, Check, CheckCircle2, Clipboard, Layers3, ListChecks, RotateCcw } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpenText, Check, CheckCircle2, Clipboard, Layers3, ListChecks, RotateCcw, StickyNote } from 'lucide-react';
 import { Header } from '../components/layout/Header';
 import { TabBar } from '../components/layout/TabBar';
 import { coreTabs } from '../components/layout/tabs';
@@ -15,11 +15,19 @@ import { CardNoteControl } from '../components/ui/CardNoteControl';
 import { CardSpeakButton } from '../components/ui/CardSpeakButton';
 import { CardAddControl } from '../components/ui/CardAddControl';
 import { CardEditControl } from '../components/ui/CardEditControl';
+import { NoteAudioPlayer } from '../components/ui/NoteAudioPlayer';
+import { NoteImage } from '../components/ui/NoteImage';
+import { NoteMemo } from '../components/ui/NoteMemo';
+import { isPhotoLink, PhotoLinkPreview } from '../components/ui/PhotoLinkPreview';
+import { NoteVideoList } from '../components/ui/NoteVideos';
 import { CARDS_UPDATED_EVENT } from '../lib/customCards';
+import { loadLegacyNotes, type LegacyNote } from '../lib/legacyNotes';
 import { readLecturePosition, readLectureSection, saveLecturePosition, saveLectureSection } from '../lib/lectureProgress';
 import type { Lecture } from '../lib/schema';
 import { useCardStore } from '../stores/cardStore';
+import { useNoteStore } from '../stores/noteStore';
 import { useProgressStore } from '../stores/progressStore';
+import type { Note } from '../types/note';
 
 function persistLecturePosition(lectureId: string, index: number) {
   void saveLecturePosition(lectureId, index).catch((reason: unknown) => console.error('Could not save the card position.', reason));
@@ -29,13 +37,23 @@ function persistLectureSection(lectureId: string, section: Section) {
   void saveLectureSection(lectureId, section).catch((reason: unknown) => console.error('Could not save the lecture section.', reason));
 }
 
-type Section = 'overview' | 'cards' | 'quiz' | 'vf';
+type Section = 'overview' | 'cards' | 'quiz' | 'vf' | 'notes';
 const sections: Array<{ id: Section; label: string; icon: typeof BookOpenText; count?: (lecture: Lecture) => number }> = [
   { id: 'overview', label: 'Résumé', icon: BookOpenText },
   { id: 'cards', label: 'Cartes', icon: Layers3, count: (lecture) => lecture.cards.length },
   { id: 'quiz', label: 'Quiz', icon: ListChecks, count: (lecture) => lecture.quiz.length },
   { id: 'vf', label: 'Vrai / faux', icon: CheckCircle2, count: (lecture) => lecture.vf.length },
+  { id: 'notes', label: 'Notes', icon: StickyNote },
 ];
+
+function getHttpLink(value: string) {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : '';
+  } catch {
+    return '';
+  }
+}
 
 export default function LecturePage() {
   const { id = '' } = useParams();
@@ -67,6 +85,39 @@ export default function LecturePage() {
   const userSectionRef = useRef(false);
   const { refreshDueCount } = useCardStore();
   const { loadStats } = useProgressStore();
+  const notes = useNoteStore((state) => state.notes);
+  const notesLoading = useNoteStore((state) => state.loading);
+  const notesError = useNoteStore((state) => state.error);
+  const loadNotes = useNoteStore((state) => state.loadNotes);
+  const [legacyNotes, setLegacyNotes] = useState<LegacyNote[]>([]);
+  const [legacyNotesError, setLegacyNotesError] = useState('');
+
+  useEffect(() => {
+    void loadNotes();
+    loadLegacyNotes()
+      .then(setLegacyNotes)
+      .catch(() => setLegacyNotesError('Les anciennes notes ne peuvent pas être lues dans ce navigateur.'));
+  }, [loadNotes]);
+
+  const lectureNotes = useMemo(() => {
+    if (!lecture) return [];
+    const belongsToLecture = (rel: string) => {
+      const separator = rel.indexOf(':');
+      if (separator < 0) return false;
+      const subject = rel.slice(separator + 1);
+      return subject === lecture.id || subject.startsWith(`${lecture.id}.`);
+    };
+    const currentNotes = notes
+      .filter((note) => belongsToLecture(note.rel))
+      .map((note) => ({ key: `note-${note.syncId ?? note.id}`, note, legacy: false }));
+    const oldNotes = legacyNotes
+      .filter((note) => belongsToLecture(note.rel))
+      .map((note) => ({ key: `legacy-${note.id}`, note, legacy: true }));
+    return [...currentNotes, ...oldNotes].sort((a, b) => {
+      const updated = (note: Note | LegacyNote) => 'updated' in note ? note.updated : Date.parse(note.timestamp ?? '') || 0;
+      return updated(b.note) - updated(a.note);
+    });
+  }, [lecture, notes, legacyNotes]);
 
   useEffect(() => {
     let active = true;
@@ -396,7 +447,7 @@ export default function LecturePage() {
             <button key={item.id} type="button" role="tab" aria-selected={section === item.id} className={section === item.id ? 'section-tab active' : 'section-tab'} onClick={() => selectSection(item.id)}>
               <Icon className="section-tab-icon" size={17} strokeWidth={1.9} aria-hidden="true" />
               <span className="section-tab-label">{item.label}</span>
-              {item.count && <span className="section-tab-count">{item.count(lecture)}</span>}
+              {(item.count || item.id === 'notes') && <span className="section-tab-count">{item.count ? item.count(lecture) : lectureNotes.length}</span>}
             </button>
           ))}
         </div>
@@ -669,6 +720,47 @@ export default function LecturePage() {
                     </p>
                   )}
                   {question.cards.length > 0 && <p className="muted linked-cards">Cartes liées : {question.cards.join(', ')}</p>}
+                </article>
+              );
+            })}
+          </section>
+        )}
+        {section === 'notes' && (
+          <section className="panel notes-library" aria-label="Notes de la leçon">
+            <div className="notes-library-heading">
+              <div><p className="eyebrow">{lecture.name}</p><h2>Notes de cette leçon</h2></div>
+              <div className="btn-row">
+                <span className="pill">{lectureNotes.length} note{lectureNotes.length === 1 ? '' : 's'}</span>
+                <Link className="btn btn-sm" to={`/notes?${new URLSearchParams({ rel: `keys:${lecture.id}` }).toString()}`}>Ajouter une note</Link>
+              </div>
+            </div>
+            {(notesError || legacyNotesError) && <p className="notice error" role="alert">{notesError || legacyNotesError}</p>}
+            {notesLoading && <p className="muted" role="status">Chargement des notes…</p>}
+            {!notesLoading && lectureNotes.length === 0 && <p className="muted">Aucune note pour cette leçon. Ajoutez-en une ici ou depuis une carte, une question de quiz ou une affirmation vrai/faux.</p>}
+            {lectureNotes.map(({ key, note, legacy }) => {
+              const relationType = note.rel.split(':', 1)[0];
+              const relationSubject = note.rel.slice(note.rel.indexOf(':') + 1);
+              const itemId = relationSubject.slice(lecture.id.length).replace(/^\./, '');
+              const relationLabel = relationType === 'keys' ? 'Résumé' : relationType === 'card' ? `Carte${itemId ? ` · ${itemId}` : ''}` : relationType === 'quiz' ? `Quiz${itemId ? ` · ${itemId}` : ''}` : relationType === 'vf' ? `Vrai / faux${itemId ? ` · ${itemId}` : ''}` : 'Note';
+              const safeLink = note.link ? getHttpLink(note.link) : '';
+              return (
+                <article key={key} className="card note-card">
+                  <div className="question-meta">
+                    <span className="pill">{legacy ? `Ancienne note · ${relationLabel}` : relationLabel}</span>
+                    <span className="muted">{'updated' in note ? new Date(note.updated).toLocaleDateString('fr-FR') : note.timestamp ? new Date(note.timestamp).toLocaleDateString('fr-FR') : 'Date inconnue'}</span>
+                  </div>
+                  {note.text && <p className="note-text">{note.text}</p>}
+                  {safeLink && (isPhotoLink(safeLink)
+                    ? <PhotoLinkPreview url={safeLink} />
+                    : <a className="text-link" href={safeLink} target="_blank" rel="noreferrer">{note.link}</a>)}
+                  {note.image && (!legacy || note.image !== '[idb]') && <NoteImage image={note.image} imagePath={'imagePath' in note ? note.imagePath : undefined} className="note-image" alt="Image jointe à la note" />}
+                  {'audio' in note && note.audio && <NoteAudioPlayer audio={note.audio} audioPath={note.audioPath} duration={note.audioDuration} />}
+                  {'videos' in note && note.videos?.length ? <NoteVideoList videos={note.videos} noteKey={`lecture-${note.syncId ?? note.id ?? key}`} /> : null}
+                  {'memo' in note && note.memo && <NoteMemo memo={note.memo} />}
+                  {legacy && note.image === '[idb]' && <p className="muted">Image conservée dans le stockage source historique.</p>}
+                  <div className="btn-row">
+                    <Link className="btn ghost btn-sm" to={`/notes?${new URLSearchParams({ rel: note.rel }).toString()}`}>Ouvrir dans le carnet</Link>
+                  </div>
                 </article>
               );
             })}

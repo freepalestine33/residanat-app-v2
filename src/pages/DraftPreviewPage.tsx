@@ -20,12 +20,12 @@ function reviewChecklist(draft: LectureDraft) {
   const answerCounts = lecture.quiz.map((question) => question.opts.filter((option) => option.ok).length);
   const uniformAnswerPattern = answerCounts.length > 1 && answerCounts.every((count) => count === answerCounts[0]);
   return [
-    { label: 'Questions de quiz liées à une carte existante', count: missingQuizLinks, tone: missingQuizLinks ? 'issue' : 'ok' },
+    { label: 'Questions de QCM liées à une carte existante', count: missingQuizLinks, tone: missingQuizLinks ? 'issue' : 'ok' },
     { label: 'Questions vrai / faux liées à une carte existante', count: missingVfLinks, tone: missingVfLinks ? 'issue' : 'ok' },
-    { label: 'Explications de quiz manquantes', count: emptyExplanations, tone: emptyExplanations ? 'warning' : 'ok' },
+    { label: 'Explications de QCM manquantes', count: emptyExplanations, tone: emptyExplanations ? 'warning' : 'ok' },
     { label: 'Explications vrai / faux manquantes', count: emptyVfExplanations, tone: emptyVfExplanations ? 'warning' : 'ok' },
-    { label: 'Sources de quiz manquantes', count: missingSources, tone: missingSources ? 'warning' : 'ok' },
-    { label: 'Même nombre de bonnes réponses dans chaque quiz', count: uniformAnswerPattern ? lecture.quiz.length : 0, tone: uniformAnswerPattern ? 'warning' : 'ok' },
+    { label: 'Sources de QCM manquantes', count: missingSources, tone: missingSources ? 'warning' : 'ok' },
+    { label: 'Même nombre de bonnes réponses dans chaque QCM', count: uniformAnswerPattern ? lecture.quiz.length : 0, tone: uniformAnswerPattern ? 'warning' : 'ok' },
   ];
 }
 
@@ -47,7 +47,7 @@ export function DraftPreviewPage() {
   const sections: Array<{ id: PreviewSection; label: string; count?: number }> = draft ? [
     { id: 'overview', label: 'Résumé' },
     { id: 'cards', label: 'Cartes', count: draft.lecture.cards.length },
-    { id: 'quiz', label: 'Quiz', count: draft.lecture.quiz.length },
+    { id: 'quiz', label: 'QCM', count: draft.lecture.quiz.length },
     { id: 'vf', label: 'Vrai / faux', count: draft.lecture.vf.length },
   ] : [];
 
@@ -56,7 +56,7 @@ export function DraftPreviewPage() {
       <Header />
       <TabBar tabs={coreTabs} />
       <main className="wrap draft-preview-wrap">
-        <p><Link className="text-link draft-back-link" to="/lectures"><ArrowLeft size={15} /> Retour aux cours OTR</Link></p>
+        <p><Link className="text-link draft-back-link" to="/lectures"><ArrowLeft size={15} /> Retour aux cours</Link></p>
         {error ? <section className="panel">
           <p className="eyebrow">Aperçu local indisponible</p>
           <h1>Ce brouillon ne peut pas être chargé.</h1>
@@ -65,9 +65,9 @@ export function DraftPreviewPage() {
         </section> : !draft ? <p className="muted" role="status">Chargement du brouillon…</p> : <>
           <section className="panel draft-preview-heading">
             <div className="draft-status"><span className="draft-status-dot" /> Brouillon · non publié</div>
-            <p className="eyebrow">Aperçu de validation · OTR {draft.lecture.otrNumber ? `n° ${draft.lecture.otrNumber}` : 'sans numéro'}</p>
+            <p className="eyebrow">Aperçu de validation</p>
             <h1>{draft.lecture.name}</h1>
-            <p className="muted">Généré le {new Date(draft.generatedAt).toLocaleString('fr-FR')} · {draft.lecture.cards.length} cartes · {draft.lecture.quiz.length} quiz · {draft.lecture.vf.length} vrai / faux</p>
+            <p className="muted">Généré le {new Date(draft.generatedAt).toLocaleString('fr-FR')} · {draft.lecture.cards.length} cartes · {draft.lecture.quiz.length} QCM · {draft.lecture.vf.length} vrai / faux</p>
             {draft.sourcePdfName && <p className="muted draft-source-pdf">PDF de référence : <strong>{draft.sourcePdfName}</strong></p>}
             {draft.sourcePdfPath && <a className="btn ghost btn-sm" href={`${import.meta.env.BASE_URL}data/drafts/${draft.sourcePdfPath}`} target="_blank" rel="noreferrer">Ouvrir le PDF de référence ↗</a>}
             <div className="notice draft-review-notice"><strong>À vérifier avant publication</strong><span>Confirmez les réponses correctes, les explications, les pièges et les liens vers les cartes. Cet aperçu ne publie rien.</span></div>
@@ -110,7 +110,7 @@ export function DraftPreviewPage() {
             </article>)}
           </section>}
 
-          {section === 'quiz' && <section className="draft-content-preview" aria-label="Quiz du brouillon">
+          {section === 'quiz' && <section className="draft-content-preview" aria-label="QCM du brouillon">
             {draft.lecture.quiz.map((question, index) => <article className="card" key={question.id}>
               <p className="eyebrow">Question {index + 1} · {question.id}</p>
               <h2 className="question-text">{question.q}</h2>

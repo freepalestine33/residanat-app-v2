@@ -9,12 +9,12 @@ import { useSettingsStore } from './stores/settingsStore';
 
 const StudyPage = lazy(() => import('./pages/StudyPage').then((module) => ({ default: module.StudyPage })));
 const HomePage = lazy(() => import('./pages/HomePage').then((module) => ({ default: module.HomePage })));
-const ProgrammePage = lazy(() => import('./pages/ProgrammePage').then((module) => ({ default: module.ProgrammePage })));
 const LecturesPage = lazy(() => import('./pages/LecturesPage').then((module) => ({ default: module.LecturesPage })));
 const DraftPreviewPage = lazy(() => import('./pages/DraftPreviewPage').then((module) => ({ default: module.DraftPreviewPage })));
 const ProgressPage = lazy(() => import('./pages/ProgressPage').then((module) => ({ default: module.ProgressPage })));
 const LecturePage = lazy(() => import('./pages/LecturePage'));
 const GlobalPracticePage = lazy(() => import('./pages/GlobalPracticePage').then((module) => ({ default: module.GlobalPracticePage })));
+const PediatrieQcmPage = lazy(() => import('./pages/PediatrieQcmPage').then((module) => ({ default: module.PediatrieQcmPage })));
 const NotesPage = lazy(() => import('./pages/NotesPage').then((module) => ({ default: module.NotesPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
 const DesignPreviewPage = lazy(() => import('./pages/DesignPreviewPage').then((module) => ({ default: module.DesignPreviewPage })));
@@ -39,13 +39,12 @@ function SignedInApp() {
     <Routes>
       <Route path="/" element={<HomePage />} />
       <Route path="/study" element={<StudyPage />} />
-      <Route path="/programme" element={<ProgrammePage />} />
       <Route path="/lectures" element={<LecturesPage />} />
       <Route path="/draft/:id" element={<DraftPreviewPage />} />
       <Route path="/progress" element={<ProgressPage />} />
       <Route path="/lecture/:id" element={<LecturePage />} />
       <Route path="/quiz" element={<GlobalPracticePage kind="quiz" />} />
-      <Route path="/vf" element={<GlobalPracticePage kind="vf" />} />
+      <Route path="/pediatrie-qcm" element={<PediatrieQcmPage />} />
       <Route path="/notes" element={<NotesPage />} />
       <Route path="/settings" element={<SettingsPage />} />
       <Route path="*" element={<Navigate to="/" replace />} />

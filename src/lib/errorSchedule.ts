@@ -18,6 +18,13 @@ export const REVIEW_RATINGS: readonly ReviewRating[] = ['again', 'hard', 'good',
 /** Single source of truth for card and question review intervals (days). */
 export const REVIEW_INTERVAL_DAYS: Record<ReviewRating, number> = {
   again: 1,
+  hard: 2,
+  good: 4,
+  easy: 5,
+};
+
+const LEGACY_REVIEW_INTERVAL_DAYS: Record<ReviewRating, number> = {
+  again: 1,
   hard: 3,
   good: 7,
   easy: 14,
@@ -45,8 +52,8 @@ export function isReviewRating(value: unknown): value is ReviewRating {
 
 /**
  * Reads the optional schedule fields from persisted details. Returns null when
- * any field is missing, malformed, or inconsistent (the interval must match the
- * rating's canonical interval), so callers safely fall back to legacy behavior.
+ * any field is missing, malformed, or inconsistent. Previously saved schedules
+ * retain their original intervals; newly created schedules use the current map.
  */
 export function parseReviewSchedule(details: unknown): ReviewSchedule | null {
   if (!details || typeof details !== 'object' || Array.isArray(details)) return null;
@@ -56,7 +63,11 @@ export function parseReviewSchedule(details: unknown): ReviewSchedule | null {
   const reviewIntervalDays = record.reviewIntervalDays;
   if (typeof nextReviewAt !== 'number' || !Number.isFinite(nextReviewAt) || nextReviewAt < 0) return null;
   if (!isReviewRating(reviewRating)) return null;
-  if (typeof reviewIntervalDays !== 'number' || REVIEW_INTERVAL_DAYS[reviewRating] !== reviewIntervalDays) return null;
+  if (
+    typeof reviewIntervalDays !== 'number' ||
+    (REVIEW_INTERVAL_DAYS[reviewRating] !== reviewIntervalDays &&
+      LEGACY_REVIEW_INTERVAL_DAYS[reviewRating] !== reviewIntervalDays)
+  ) return null;
   return { nextReviewAt, reviewRating, reviewIntervalDays };
 }
 

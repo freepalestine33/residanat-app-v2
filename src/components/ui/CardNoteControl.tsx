@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ClipboardPaste, ImagePlus, LoaderCircle, MessageCircle, Pencil, Plus, Trash2, Upload, Wand2, X } from 'lucide-react';
+import { ArrowLeft, ClipboardPaste, ImagePlus, LoaderCircle, MessageCircle, Pencil, Plus, Trash2, Upload, X } from 'lucide-react';
 import { useNoteStore } from '../../stores/noteStore';
 import type { Note } from '../../types/note';
 import { compressNoteImage } from '../../lib/images';
@@ -7,26 +7,15 @@ import { checkMediaQuota } from '../../lib/mediaUsage';
 import { PhotoLinkPreview } from './PhotoLinkPreview';
 import { getHttpUrl, getImageImportFailure, getPastedAttachment } from './cardNoteAttachments';
 import { NoteImage } from './NoteImage';
-import { useMnemonicMemo } from '../../hooks/useMnemonicMemo';
 import type { Memo } from '../../lib/mnemonicApi';
 import { NoteMemo } from './NoteMemo';
 import { NoteAudioPlayer } from './NoteAudioPlayer';
-import { VoiceNoteRecorder } from './VoiceNoteRecorder';
 import { NoteVideoList, NoteVideosField } from './NoteVideos';
 import type { NoteVideo } from '../../types/note';
 import '../../styles/notes-composer.css';
 
 const MAX_SOURCE_IMAGE_BYTES = 8 * 1024 * 1024;
 const IMAGE_FETCH_TIMEOUT_MS = 15_000;
-
-function memoToText(memo: Memo) {
-  return [
-    memo.title,
-    ...(memo.subtitle ? [memo.subtitle] : []),
-    ...memo.steps.map((s, i) => `${i + 1}. ${s.heading}${s.caption ? ' — ' + s.caption : ''}`),
-    ...(memo.legend ?? []).map((l) => `${l.term} = ${l.meaning}`),
-  ].join('\n');
-}
 
 interface CardNoteControlProps {
   relation: string;
@@ -84,20 +73,14 @@ function errorMessage(reason: unknown) {
   return reason instanceof Error ? reason.message : String(reason);
 }
 
-export const CardNoteControl: React.FC<CardNoteControlProps> = ({ relation, label, question, answer }) => {
-  const canMemo = Boolean(question && answer);
-  const memo = useMnemonicMemo(question ?? '', answer ?? '');
-  const [memoPending, setMemoPending] = useState(false);
+export const CardNoteControl: React.FC<CardNoteControlProps> = ({ relation, label }) => {
   const [draftMemo, setDraftMemo] = useState<Memo | null>(null);
   const draftRef = useRef('');
-  const autoMemoText = useRef('');
   const [open, setOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
   const [showImage, setShowImage] = useState(false);
   const [showLink, setShowLink] = useState(false);
   const [showVideo, setShowVideo] = useState(false);
-  const [showAudio, setShowAudio] = useState(false);
-  const [showMemo, setShowMemo] = useState(false);
   const [draft, setDraft] = useState('');
   const [draftLink, setDraftLink] = useState('');
   const [draftImage, setDraftImage] = useState<Blob | string | null>();
@@ -126,49 +109,6 @@ export const CardNoteControl: React.FC<CardNoteControlProps> = ({ relation, labe
   const resetAttachmentFeedback = () => {
     setAttachmentError('');
     setAttachmentStatus('');
-  };
-
-  // Once a requested memo is ready, store its small JSON on the note draft.
-  useEffect(() => {
-    if (!memoPending) return;
-    if (memo.state.status === 'ready') {
-      setMemoPending(false);
-      const ready = memo.state.memo;
-      setDraftMemo(ready);
-      const memoText = memoToText(ready);
-      if (!draftRef.current.trim() || draftRef.current.trim() === autoMemoText.current) {
-        setDraft(memoText);
-        autoMemoText.current = memoText;
-      }
-      setAttachmentStatus('Mémo visuel joint. Enregistrez la note pour le synchroniser.');
-      setFormError('');
-    } else if (memo.state.status === 'error') {
-      setMemoPending(false);
-      setAttachmentError(memo.state.message);
-    }
-  }, [memo.state, memoPending]);
-
-  const startMemo = (variant: number) => {
-    setMemoPending(true);
-    setAttachmentError('');
-    setAttachmentStatus('');
-    void memo.generate(variant);
-  };
-
-  const attachMemo = () => {
-    setShowMemo(true);
-    if (memo.state.status === 'ready') {
-      const ready = memo.state.memo;
-      setDraftMemo(ready);
-      const memoText = memoToText(ready);
-      if (!draftRef.current.trim() || draftRef.current.trim() === autoMemoText.current) {
-        setDraft(memoText);
-        autoMemoText.current = memoText;
-      }
-      setAttachmentStatus('Mémo visuel joint. Enregistrez la note pour le synchroniser.');
-      return;
-    }
-    startMemo(0);
   };
 
   const compressAndAttach = async (file: File) => {
@@ -289,8 +229,6 @@ export const CardNoteControl: React.FC<CardNoteControlProps> = ({ relation, labe
     setShowImage(false);
     setShowLink(false);
     setShowVideo(false);
-    setShowAudio(false);
-    setShowMemo(false);
     setDraft('');
     setDraftLink('');
     setDraftImage(undefined);
@@ -319,8 +257,6 @@ export const CardNoteControl: React.FC<CardNoteControlProps> = ({ relation, labe
     setShowImage(Boolean(note.image));
     setShowLink(Boolean(note.link));
     setShowVideo(Boolean(note.videos?.length));
-    setShowAudio(Boolean(note.audio));
-    setShowMemo(Boolean(note.memo));
     setDraft(note.text);
     setDraftLink(note.link ?? '');
     setDraftImage(note.image);
@@ -405,16 +341,12 @@ export const CardNoteControl: React.FC<CardNoteControlProps> = ({ relation, labe
     setShowImage(false);
     setShowLink(false);
     setShowVideo(false);
-    setShowAudio(false);
-    setShowMemo(false);
     setComposerOpen(true);
   };
 const renderEditor = () => {
   const imageOn = showImage || Boolean(draftImage);
   const linkOn = showLink || Boolean(draftLink);
   const videoOn = showVideo || draftVideos.length > 0;
-  const audioOn = showAudio || Boolean(draftAudio);
-  const memoOn = showMemo || Boolean(draftMemo);
   return <form className="card-note-form nc-form" onSubmit={(event) => void save(event)}>
     <label>
       <span className="field-label">{editingId === undefined ? 'Ajouter une note' : 'Modifier la note'}</span>
@@ -431,12 +363,6 @@ const renderEditor = () => {
       <button type="button" className={`nc-tool${videoOn ? ' is-on' : ''}`} aria-pressed={videoOn} onClick={() => setShowVideo((value) => !value)}>
         <span aria-hidden="true">▶</span> Vidéo
       </button>
-      <button type="button" className={`nc-tool${audioOn ? ' is-on' : ''}`} aria-pressed={audioOn} onClick={() => setShowAudio((value) => !value)}>
-        <span aria-hidden="true">🎙</span> Vocal
-      </button>
-      {canMemo && <button type="button" className={`nc-tool${memoOn ? ' is-on' : ''}`} aria-pressed={memoOn} onClick={() => setShowMemo((value) => !value)}>
-        <span aria-hidden="true">✨</span> Mémo IA
-      </button>}
     </div>
 
     {linkOn && <div className="nc-extra">
@@ -490,44 +416,6 @@ const renderEditor = () => {
 
     {videoOn && <div className="nc-extra">
       <NoteVideosField videos={draftVideos} onChange={setDraftVideos} disabled={attachmentBusy} />
-    </div>}
-
-    {audioOn && <div className="nc-extra">
-      <span className="field-label">Mémo vocal</span>
-      <VoiceNoteRecorder
-        disabled={attachmentBusy}
-        onRecorded={(blob, seconds) => {
-          setShowAudio(true);
-          setDraftAudio(blob);
-          setDraftAudioDuration(seconds);
-          setAttachmentError('');
-          setAttachmentStatus('Mémo vocal enregistré.');
-          setFormError('');
-        }}
-      />
-    </div>}
-
-    {memoOn && <div className="nc-extra">
-      <span className="field-label">Mémo visuel (IA)</span>
-      <div className="btn-row" style={{ marginTop: '0.4rem' }}>
-        <button
-          type="button"
-          className="btn ghost btn-sm"
-          onClick={attachMemo}
-          disabled={attachmentBusy || memo.state.status === 'loading' || memoPending}
-        >
-          <Wand2 size={14} aria-hidden="true" />
-          {memo.state.status === 'loading' || memoPending ? 'Création du mémo…' : memo.state.status === 'ready' ? 'Joindre ce mémo' : 'Créer un mémo visuel (IA)'}
-        </button>
-        {memo.state.status === 'ready' && <button
-          type="button"
-          className="btn ghost btn-sm"
-          onClick={() => startMemo(memo.nextVariant)}
-          disabled={attachmentBusy}
-        >
-          Autre version
-        </button>}
-      </div>
     </div>}
 
     {draftImage && <div className="card-note-image-preview">
@@ -618,46 +506,6 @@ return (
         </div>
         {loading && <p className="muted" role="status">Chargement des notes…</p>}
         {!composerOpen && (formError || error) && <p className="notice error" role="alert">{formError || error}</p>}
-        {!composerOpen && <div className="card-note-memo-actions">
-          {canMemo && <>
-            <button
-              type="button"
-              className="card-note-memo-btn"
-              onClick={() => { if (!composerOpen) startNewNote(); attachMemo(); }}
-              disabled={attachmentBusy || memo.state.status === 'loading' || memoPending}
-            >
-              <Wand2 size={15} aria-hidden="true" />
-              {memo.state.status === 'loading' || memoPending ? 'Création du mémo…' : 'Créer un mémo visuel (IA)'}
-            </button>
-            {memo.state.status === 'ready' && <button
-              type="button"
-              className="card-note-memo-btn card-note-memo-alt"
-              onClick={() => { if (!composerOpen) startNewNote(); startMemo(memo.nextVariant); }}
-              disabled={attachmentBusy}
-            >
-              Autre version
-            </button>}
-          </>}
-          <VoiceNoteRecorder
-            disabled={attachmentBusy}
-            onRecorded={(blob, seconds) => {
-              void checkMediaQuota(blob.size).then((quotaError) => {
-                if (quotaError) {
-                  setAttachmentError(quotaError);
-                  setAttachmentStatus('');
-                  return;
-                }
-                if (!composerOpen) startNewNote();
-                setShowAudio(true);
-                setDraftAudio(blob);
-                setDraftAudioDuration(seconds);
-                setAttachmentError('');
-                setAttachmentStatus('Mémo vocal enregistré.');
-                setFormError('');
-              });
-            }}
-          />
-        </div>}
         {!composerOpen && <button className="card-note-new" type="button" aria-label={`Ajouter une note · ${label}`} onClick={startNewNote}>
           <span className="card-note-new-icon"><Plus size={16} aria-hidden="true" /></span>
           Ajouter une note

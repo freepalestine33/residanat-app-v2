@@ -38,12 +38,17 @@ export async function review(gid: string, rating: Exclude<Rating, Rating.Manual>
 export const dueCount = () => db.cards.where('due').belowOrEqual(Date.now()).count();
 
 /** Number of already-reviewed cards per lecture id (card gids are `${lectureId}.${cardId}`). */
-export async function reviewedCountByLecture(): Promise<Map<string, number>> {
+export async function reviewedCountByLecture(validGids?: ReadonlyMap<string, string>): Promise<Map<string, number>> {
   const rows = await db.cards.toArray();
   const counts = new Map<string, number>();
   for (const row of rows) {
     const state = row.state && typeof row.state === 'object' ? row.state as { reps?: unknown } : {};
     if (Number(state.reps ?? 0) <= 0) continue;
+    if (validGids) {
+      const lectureId = validGids.get(row.gid);
+      if (lectureId) counts.set(lectureId, (counts.get(lectureId) ?? 0) + 1);
+      continue;
+    }
     const lectureId = row.gid.split('.')[0];
     counts.set(lectureId, (counts.get(lectureId) ?? 0) + 1);
   }

@@ -14,23 +14,24 @@ import {
   Save,
   Download,
   ExternalLink,
-  Zap,
 } from 'lucide-react';
 import { extractTextFromPdf } from '../../lib/pdfExtractor';
-import { generateLecture, type AiProvider, type GenerateLectureInput } from '../../lib/aiLectureGenerator';
-import { otrProgramme } from '../../data/otrProgramme';
+import { generateLecture, type GenerateLectureInput } from '../../lib/aiLectureGenerator';
 import { db } from '../../db/db';
 import { queueSyncChange } from '../../lib/syncEvents';
 import { createGeneratedLectureId } from '../../lib/lectureIds';
 import { useLectureStore } from '../../stores/lectureStore';
 import type { Lecture } from '../../lib/schema';
 import { useNavigate } from 'react-router-dom';
+import { getPediatrieQcmHref } from '../../data/pediatrieQcm';
+import { PEDIATRIE_MODULE_ID } from '../../data/pediatrieTracker';
 
 interface AiLectureGeneratorModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialOtrNumber?: number;
   initialModuleId?: string;
+  initialName?: string;
+  initialSubfolder?: string;
 }
 
 type TabType = 'overview' | 'cards' | 'quiz' | 'vf';
@@ -38,8 +39,9 @@ type TabType = 'overview' | 'cards' | 'quiz' | 'vf';
 export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = ({
   isOpen,
   onClose,
-  initialOtrNumber,
   initialModuleId,
+  initialName,
+  initialSubfolder,
 }) => {
   const navigate = useNavigate();
   const loadLectures = useLectureStore((state) => state.loadLectures);
@@ -47,8 +49,8 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
   // Form State
   const [modules, setModules] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(initialModuleId ?? null);
+  const [selectedSubfolder, setSelectedSubfolder] = useState(initialSubfolder ?? '');
   const [customLecture, setCustomLecture] = useState(false);
-  const [otrNumber, setOtrNumber] = useState<number | undefined>(initialModuleId ? undefined : initialOtrNumber ?? 11);
   const [customName, setCustomName] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [generatedPdfFile, setGeneratedPdfFile] = useState<File | null>(null);
@@ -62,11 +64,9 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // AI Configuration - Support Gemini, Groq, OpenRouter, OpenAI
-  const [provider, setProvider] = useState<AiProvider>('gemini');
   const [apiKey, setApiKey] = useState('');
   const [saveKey, setSaveKey] = useState(true);
-  const [model, setModel] = useState('gemini-1.5-flash');
+  const [model, setModel] = useState('openai/gpt-oss-120b');
 
   // Execution State
   const [loading, setLoading] = useState(false);
@@ -75,32 +75,22 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
   const [error, setError] = useState<string | null>(null);
   const [generatedLecture, setGeneratedLecture] = useState<Lecture | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [qcmQuestionCount, setQcmQuestionCount] = useState<number | null>(null);
   const [previewTab, setPreviewTab] = useState<TabType>('overview');
   const [saveSuccess, setSaveSuccess] = useState(false);
 
-  // Load saved API key from localStorage when provider changes or on mount
+  // Load the saved Groq API key when the modal opens.
   useEffect(() => {
-    const keyStorageName = `sa_${provider}_api_key`;
-    const saved = localStorage.getItem(keyStorageName);
-    setApiKey(saved || '');
-
-    if (provider === 'gemini') {
-      setModel('gemini-1.5-flash');
-    } else if (provider === 'groq') {
-      setModel('openai/gpt-oss-120b');
-    } else if (provider === 'openrouter') {
-      setModel('google/gemini-2.0-flash-exp:free');
-    } else {
-      setModel('gpt-4o');
-    }
-  }, [provider]);
+    setApiKey(localStorage.getItem('sa_groq_api_key') || '');
+  }, []);
 
   // Keep the requested destination in sync when reopened from a library section.
   useEffect(() => {
     if (!isOpen) return;
     setSelectedModuleId(initialModuleId ?? null);
+    setSelectedSubfolder(initialSubfolder ?? '');
+    setCustomName(initialName ?? '');
     setCustomLecture(false);
-    setOtrNumber(initialModuleId ? undefined : initialOtrNumber ?? 11);
     const refreshModules = () => {
       void db.modules.toArray().then(setModules).catch((reason: unknown) => {
         setError(reason instanceof Error ? reason.message : String(reason));
@@ -109,7 +99,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
     refreshModules();
     window.addEventListener('residanat:modules-updated', refreshModules);
     return () => window.removeEventListener('residanat:modules-updated', refreshModules);
-  }, [initialModuleId, initialOtrNumber, isOpen]);
+  }, [initialModuleId, initialName, initialSubfolder, isOpen]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -186,9 +176,9 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
     };
   }, [isOpen]);
 
+  const isPediatrieTarget = selectedModuleId === PEDIATRIE_MODULE_ID;
   if (!isOpen) return null;
 
-  const currentTopic = selectedModuleId ? undefined : otrProgramme.find((t) => t.number === otrNumber);
 
   const acceptPdfFile = (file: File | undefined | null) => {
     if (!file) return;
@@ -225,6 +215,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
     setWarnings([]);
     setGeneratedLecture(null);
     setGeneratedPdfFile(null);
+    setQcmQuestionCount(null);
     setSaveSuccess(false);
 
     const pastedText = manualText.trim();
@@ -234,17 +225,17 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
     }
 
     if (!apiKey.trim()) {
-      setError(`Veuillez saisir votre clé API pour ${provider.toUpperCase()}.`);
+      setError('Veuillez saisir votre clé API Groq.');
       return;
     }
-    const resolvedName = customName.trim() || currentTopic?.title || '';
+    const resolvedName = customName.trim();
     if (!resolvedName) {
       setError('Saisissez un titre pour ce cours.');
       return;
     }
 
     if (saveKey) {
-      localStorage.setItem(`sa_${provider}_api_key`, apiKey.trim());
+      localStorage.setItem('sa_groq_api_key', apiKey.trim());
     }
 
     try {
@@ -265,29 +256,35 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
         setStepMessage(`${extracted.pages} pages extraites (${extracted.chars.toLocaleString('fr-FR')} car.). Analyse IA en cours...`);
       }
 
-      // Step 2: Call selected AI provider
-      const providerLabel = provider === 'gemini' ? 'Google Gemini' : provider === 'groq' ? 'Groq GPT-OSS' : provider === 'openrouter' ? 'OpenRouter' : 'OpenAI';
       setActiveStep(2);
-      setStepMessage(`Génération avec ${providerLabel} (${model})...`);
+      setStepMessage(`Génération avec Groq (${model})...`);
 
       const input: GenerateLectureInput = {
         text: textContent,
-        id: createGeneratedLectureId(currentTopic?.lectureId),
+        id: createGeneratedLectureId(),
         name: resolvedName,
-        ...(selectedModuleId ? {} : otrNumber ? { otrNumber } : {}),
+        qcmTopic: selectedSubfolder,
+        usePediatrieQcmBank: selectedModuleId === PEDIATRIE_MODULE_ID,
       };
 
       const result = await generateLecture(input, {
-        provider,
+        provider: 'groq',
         apiKey: apiKey.trim(),
         model,
-        isMcqFocused,
+        isMcqFocused: input.usePediatrieQcmBank ? false : isMcqFocused,
         onProgress: setStepMessage,
       });
 
-      setGeneratedLecture({ ...result.lecture, id: input.id, moduleId: selectedModuleId });
+      setPreviewTab('overview');
+      setGeneratedLecture({
+        ...result.lecture,
+        id: input.id,
+        moduleId: selectedModuleId,
+        ...(selectedSubfolder ? { subfolder: selectedSubfolder } : {}),
+      });
       setGeneratedPdfFile(preferPastedText ? null : selectedFile);
       setWarnings(result.warnings);
+      setQcmQuestionCount(result.qcmQuestionsIncluded ?? null);
       setStepMessage('Génération terminée avec succès !');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -383,7 +380,9 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
             </div>
             <h1 id="ai-lecture-modal-title" className="ai-lecture-title">Générateur de cours interactif</h1>
             <p className="muted" style={{ margin: 0, fontSize: '0.9rem' }}>
-              Transformez n'importe quel PDF (cours ou QCM) en fiches mémo, quiz et vrai/faux interactifs.
+              {isPediatrieTarget
+                ? 'En pédiatrie, l’IA prépare les points clés et les cartes ; entraînez-vous sur la banque de QCM réels.'
+                : 'Transformez n’importe quel PDF en fiches mémo, QCM et vrai/faux interactifs.'}
             </p>
             </div>
           </div>
@@ -406,9 +405,16 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
               <div>
                 <strong>Cours interactif généré avec succès !</strong>
                 <p style={{ margin: '0.2rem 0 0', fontSize: '0.85rem' }}>
-                  {generatedLecture.cards.length} cartes de révision · {generatedLecture.quiz.length} QCM ·{' '}
-                  {generatedLecture.vf.length} Vrai / Faux
+                  {generatedLecture.cards.length} cartes de révision
+                  {generatedLecture.moduleId === PEDIATRIE_MODULE_ID
+                    ? ' · points clés orientés vers la banque QCM pédiatrique'
+                    : ` · ${generatedLecture.quiz.length} QCM · ${generatedLecture.vf.length} Vrai / Faux`}
                 </p>
+                {qcmQuestionCount !== null && <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem' }}>
+                  {generatedLecture.moduleId === PEDIATRIE_MODULE_ID
+                    ? `${qcmQuestionCount} QCM réels correspondants utilisés pour orienter les points clés et les cartes`
+                    : `${qcmQuestionCount} QCM corrigés récupérés dans la banque pour cette génération`}
+                </p>}
               </div>
             </div>
 
@@ -436,20 +442,29 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
               >
                 <Layers3 size={16} /> Cartes ({generatedLecture.cards.length})
               </button>
-              <button
+              {generatedLecture.moduleId !== PEDIATRIE_MODULE_ID && <button
                 type="button"
                 className={previewTab === 'quiz' ? 'section-tab active' : 'section-tab'}
                 onClick={() => setPreviewTab('quiz')}
               >
                 <ListChecks size={16} /> QCM ({generatedLecture.quiz.length})
-              </button>
-              <button
+              </button>}
+              {generatedLecture.moduleId !== PEDIATRIE_MODULE_ID && <button
                 type="button"
                 className={previewTab === 'vf' ? 'section-tab active' : 'section-tab'}
                 onClick={() => setPreviewTab('vf')}
               >
                 <CheckCircle2 size={16} /> Vrai / Faux ({generatedLecture.vf.length})
-              </button>
+              </button>}
+              {generatedLecture.moduleId === PEDIATRIE_MODULE_ID && (
+                <button
+                  type="button"
+                  className="section-tab"
+                  onClick={() => navigate(getPediatrieQcmHref(generatedLecture.subfolder, generatedLecture.name))}
+                >
+                  <ListChecks size={16} /> Banque QCM
+                </button>
+              )}
             </div>
 
             {/* Preview Tab Content */}
@@ -569,91 +584,22 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
               </div>
             )}
 
-            {/* Provider Switcher */}
+            {/* Groq provider information */}
             <div className="ai-lecture-provider">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-                <span className="field-label" style={{ margin: 0 }}>Choisissez votre fournisseur d'IA :</span>
-                {provider === 'gemini' && (
-                  <a
-                    href="https://aistudio.google.com/app/apikey"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ fontSize: '0.8rem', color: 'var(--accent)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem', textDecoration: 'none' }}
-                  >
-                    Google AI Studio <ExternalLink size={12} />
-                  </a>
-                )}
-                {provider === 'groq' && (
-                  <a
-                    href="https://console.groq.com/keys"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ fontSize: '0.8rem', color: 'var(--green)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem', textDecoration: 'none', fontWeight: 600 }}
-                  >
-                    Clé gratuite Groq instantanée <ExternalLink size={12} />
-                  </a>
-                )}
-                {provider === 'openrouter' && (
-                  <a
-                    href="https://openrouter.ai/keys"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem', textDecoration: 'none' }}
-                  >
-                    Clé OpenRouter <ExternalLink size={12} />
-                  </a>
-                )}
+                <span className="field-label" style={{ margin: 0 }}>Fournisseur d’IA : Groq</span>
+                <a
+                  href="https://console.groq.com/keys"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  style={{ fontSize: '0.8rem', color: 'var(--green)', display: 'inline-flex', alignItems: 'center', gap: '0.25rem', textDecoration: 'none', fontWeight: 600 }}
+                >
+                  Clé gratuite Groq instantanée <ExternalLink size={12} />
+                </a>
               </div>
-
-              <div className="ai-lecture-provider-options">
-                <button
-                  type="button"
-                  className={`btn btn-sm ${provider === 'groq' ? 'primary' : 'ghost'}`}
-                  aria-pressed={provider === 'groq'}
-                  style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem' }}
-                  onClick={() => setProvider('groq')}
-                >
-                  <Zap size={14} /> Groq (100% Gratuit)
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${provider === 'gemini' ? 'primary' : 'ghost'}`}
-                  aria-pressed={provider === 'gemini'}
-                  style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem' }}
-                  onClick={() => setProvider('gemini')}
-                >
-                  <BrainCircuit size={14} /> Google Gemini
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${provider === 'openrouter' ? 'primary' : 'ghost'}`}
-                  aria-pressed={provider === 'openrouter'}
-                  style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem' }}
-                  onClick={() => setProvider('openrouter')}
-                >
-                  OpenRouter
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${provider === 'openai' ? 'primary' : 'ghost'}`}
-                  aria-pressed={provider === 'openai'}
-                  style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '0.35rem' }}
-                  onClick={() => setProvider('openai')}
-                >
-                  OpenAI
-                </button>
-              </div>
-
-              {provider === 'gemini' && (
-                <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
-                  ℹ️ <strong>Erreur "project suspended" ?</strong> Créez une nouvelle clé sur Google AI Studio en choisissant <em>"Create API key in NEW project"</em> (Nouveau projet propre). Ou utilisez <strong>Groq</strong> (aucun problème de projet).
-                </p>
-              )}
-              {provider === 'groq' && (
-                <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--green)' }}>
-                  Modèle conseillé : GPT-OSS 120B. Le quota gratuit limite chaque requête à 8 000 jetons, réponse comprise : un PDF long est envoyé en plusieurs parties.
-                </p>
-              )}
+              <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--green)' }}>
+                Le quota gratuit limite chaque requête à 8 000 jetons, réponse comprise : un PDF long est envoyé en plusieurs parties.
+              </p>
             </div>
 
             {/* Status / Loading Stepper */}
@@ -665,7 +611,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                     <strong>
                       {activeStep}/3 · {activeStep === 1
                         ? 'Lecture du document…'
-                        : `Analyse avec ${provider === 'groq' ? 'Groq' : provider === 'gemini' ? 'Gemini' : provider === 'openrouter' ? 'OpenRouter' : 'OpenAI'}…`}
+                        : 'Analyse avec Groq…'}
                     </strong>
                     <p>{stepMessage}</p>
                   </div>
@@ -696,47 +642,21 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                     if (value === '__custom') {
                       setCustomLecture(true);
                       setSelectedModuleId(null);
-                      setOtrNumber(undefined);
+                      setSelectedSubfolder('');
                       return;
                     }
                     setCustomLecture(false);
                     const moduleId = value || null;
                     setSelectedModuleId(moduleId);
-                    setOtrNumber(moduleId ? undefined : initialOtrNumber ?? 11);
+                    setSelectedSubfolder(moduleId === initialModuleId ? initialSubfolder ?? '' : '');
                   }}
                   style={{ width: '100%', padding: '0.55rem', borderRadius: '8px' }}
                 >
-                  <option value="">OTR · programme officiel</option>
+                  <option value="">Sans module</option>
                   {modules.map((module) => <option key={module.id} value={module.id}>{module.name}</option>)}
                   <option value="__custom">✏️ Cours libre — hors liste</option>
                 </select>
               </div>
-
-              {!selectedModuleId && !customLecture && <div>
-                <label className="field-label" htmlFor="ai-otr-select">
-                  Associer à un cours du programme OTR
-                </label>
-                <select
-                  id="ai-otr-select"
-                  value={otrNumber ?? ''}
-                  onChange={(e) => {
-                    const val = e.target.value ? Number(e.target.value) : undefined;
-                    setOtrNumber(val);
-                    if (val) {
-                      const topic = otrProgramme.find((t) => t.number === val);
-                      if (topic) setCustomName(topic.title);
-                    }
-                  }}
-                  style={{ width: '100%', padding: '0.55rem', borderRadius: '8px' }}
-                >
-                  <option value="">-- Autre / Cours personnalisé --</option>
-                  {otrProgramme.map((topic) => (
-                    <option key={topic.number} value={topic.number}>
-                      {String(topic.number).padStart(2, '0')}. {topic.title}
-                    </option>
-                  ))}
-                </select>
-              </div>}
 
               {/* Custom Title */}
               <div>
@@ -748,7 +668,9 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                   type="text"
                   value={customName}
                   onChange={(e) => setCustomName(e.target.value)}
-                  placeholder={customLecture ? 'Ex : Syndrome du canal carpien, analyse d\'images…' : currentTopic?.title || 'Ex : Boiterie chez l’enfant (QCM)'}
+                  placeholder={customLecture
+                    ? 'Ex : Syndrome du canal carpien, analyse d\'images…'
+                    : isPediatrieTarget ? 'Ex : Infection néonatale' : 'Ex : Boiterie chez l’enfant (QCM)'}
                   style={{ width: '100%', padding: '0.55rem', borderRadius: '8px' }}
                 />
                 {customLecture && (
@@ -858,22 +780,14 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
             <div className="ai-lecture-fields ai-lecture-fields--two">
               <div>
                 <label className="field-label" htmlFor="ai-key-input" style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                  <Key size={14} /> Clé API {provider.toUpperCase()}
+                  <Key size={14} /> Clé API Groq
                 </label>
                 <input
                   id="ai-key-input"
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={
-                    provider === 'gemini'
-                      ? 'AIzaSy...'
-                      : provider === 'groq'
-                      ? 'gsk_...'
-                      : provider === 'openrouter'
-                      ? 'sk-or-...'
-                      : 'sk-proj-...'
-                  }
+                  placeholder="gsk_..."
                   style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', fontSize: '0.85rem' }}
                 />
                 <label
@@ -895,45 +809,27 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                   onChange={(e) => setModel(e.target.value)}
                   style={{ width: '100%', padding: '0.55rem', borderRadius: '8px' }}
                 >
-                  {provider === 'gemini' && (
-                    <>
-                      <option value="gemini-1.5-flash">Gemini 1.5 Flash (Rapide & Quota gratuit élevé)</option>
-                      <option value="gemini-2.0-flash">Gemini 2.0 Flash (Nouvelle génération)</option>
-                      <option value="gemini-1.5-pro">Gemini 1.5 Pro (Raisonnement médical approfondi)</option>
-                    </>
-                  )}
-                  {provider === 'groq' && (
-                    <>
-                      <option value="openai/gpt-oss-120b">GPT-OSS 120B (Recommandé)</option>
-                      <option value="openai/gpt-oss-20b">GPT-OSS 20B (Plus rapide)</option>
-                    </>
-                  )}
-                  {provider === 'openrouter' && (
-                    <>
-                      <option value="google/gemini-2.0-flash-exp:free">Gemini 2.0 Flash (Gratuit OpenRouter)</option>
-                      <option value="meta-llama/llama-3.3-70b-instruct:free">Llama 3.3 70B (Gratuit)</option>
-                      <option value="deepseek/deepseek-chat:free">DeepSeek V3 (Gratuit)</option>
-                    </>
-                  )}
-                  {provider === 'openai' && (
-                    <>
-                      <option value="gpt-4o">GPT-4o (Recommandé · Haute fidélité)</option>
-                      <option value="gpt-4o-mini">GPT-4o-mini (Rapide et économique)</option>
-                    </>
-                  )}
+                  <option value="openai/gpt-oss-120b">GPT-OSS 120B (Recommandé)</option>
+                  <option value="openai/gpt-oss-20b">GPT-OSS 20B (Plus rapide)</option>
                 </select>
 
-                <label className="ai-lecture-option" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', marginTop: '0.45rem', color: 'var(--text-secondary)' }}>
-                  <input type="checkbox" checked={isMcqFocused} onChange={(e) => setIsMcqFocused(e.target.checked)} />
-                  Optimiser pour les QCM & annales d'examen
-                </label>
+                {isPediatrieTarget ? (
+                  <p className="muted" style={{ margin: '0.45rem 0 0', fontSize: '0.78rem' }}>
+                    La génération se concentre sur les points clés et les cartes. Aucun nouveau QCM ni vrai/faux ne sera créé.
+                  </p>
+                ) : (
+                  <label className="ai-lecture-option" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.78rem', marginTop: '0.45rem', color: 'var(--text-secondary)' }}>
+                    <input type="checkbox" checked={isMcqFocused} onChange={(e) => setIsMcqFocused(e.target.checked)} />
+                    Optimiser pour les QCM & annales d'examen
+                  </label>
+                )}
               </div>
             </div>
 
             {/* Modal Bottom Actions */}
             <div className="ai-lecture-footer">
               <span className="muted" style={{ fontSize: '0.8rem' }}>
-                Compatible Groq, Gemini, OpenRouter, OpenAI & n8n.
+                Génération avec Groq.
               </span>
               <div style={{ display: 'flex', gap: '0.75rem' }}>
                 <button type="button" className="btn ghost" onClick={onClose} disabled={loading}>

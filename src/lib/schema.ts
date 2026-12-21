@@ -23,6 +23,7 @@ export const LectureSchema = z.object({
   progId: z.string().nullable().optional(),
   otrNumber: z.number().int().min(1).max(43).optional(),
   moduleId: z.string().min(1).nullable().optional(),
+  subfolder: z.string().max(60).nullable().optional(),
   name: z.string(),
   keys: z.array(z.string()),
   contrasts: z.array(z.string()),

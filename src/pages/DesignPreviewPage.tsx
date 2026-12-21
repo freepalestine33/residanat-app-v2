@@ -56,12 +56,12 @@ export function DesignPreviewPage() {
             <div className="section-heading"><div><p className="eyebrow">Pour vos prochaines révisions</p><h2>Quelques cours pour commencer</h2></div><span className="text-link section-more">Tous les cours <ArrowRight size={15} /></span></div>
             <p className="section-description">Une sélection pour commencer · données de démonstration</p>
             <div className="course-grid">
-              {['Exemple de cours — Flashcards', 'Exemple de cours — Quiz'].map((name, index) => (
+              {['Exemple de cours — Cartes', 'Exemple de cours — QCM'].map((name, index) => (
                 <article key={name} className="course-card">
                   <div className="course-card-topline"><span className="course-index">0{index + 1}</span><span className="course-open"><ArrowRight size={16} /></span></div>
                   <h3>{name}</h3>
-                  <p className="course-counts"><span>24 cartes</span><span aria-hidden="true">·</span><span>8 quiz</span><span aria-hidden="true">·</span><span>12 vrai / faux</span></p>
-                  <div className="course-actions"><span>Flashcards</span><span>Quiz</span><span>Vrai / faux</span></div>
+                  <p className="course-counts"><span>24 cartes</span><span aria-hidden="true">·</span><span>8 QCM</span><span aria-hidden="true">·</span><span>12 vrai / faux</span></p>
+                  <div className="course-actions"><span>Cartes</span><span>QCM</span><span>Vrai / faux</span></div>
                 </article>
               ))}
             </div>

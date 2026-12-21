@@ -55,7 +55,7 @@ export const useProgressStore = create<ProgressState>((set) => ({
   loadStats: async () => {
     set({ loading: true });
     try {
-      const [{ db }, { dueCount }, { loadLectureIndex }] = await Promise.all([
+      const [{ db }, { dueCount }, { loadAllLectures }] = await Promise.all([
         import('../db/db'),
         import('../lib/srs'),
         import('../data/lectures'),
@@ -63,14 +63,24 @@ export const useProgressStore = create<ProgressState>((set) => ({
       const [due, rows, lectures] = await Promise.all([
         dueCount(),
         db.cards.toArray(),
-        loadLectureIndex(),
+        loadAllLectures(),
       ]);
-      const stateValues = rows.map((row) => row.state && typeof row.state === 'object' ? row.state as { reps?: unknown; stability?: unknown } : {});
-      const reviewed = stateValues.filter((value) => Number(value.reps ?? 0) > 0).length;
-      const mature = stateValues.filter((value) => Number(value.stability ?? 0) >= 21).length;
+      const validGids = new Set(
+        lectures.flatMap((lecture) => lecture.cards.map((card) => `${lecture.id}.${card.id}`)),
+      );
+      const reviewedRows = rows.filter((row) => {
+        const state = row.state && typeof row.state === 'object' ? row.state as { reps?: unknown } : {};
+        return validGids.has(row.gid) && Number(state.reps ?? 0) > 0;
+      });
+      const reviewed = reviewedRows.length;
+      const mature = rows.filter((row) => {
+        if (!validGids.has(row.gid)) return false;
+        const state = row.state && typeof row.state === 'object' ? row.state as { stability?: unknown } : {};
+        return Number(state.stability ?? 0) >= 21;
+      }).length;
       const errors = readErrorJournalCount();
       const streak = reviewStreak(rows);
-      const totalCards = lectures.reduce((sum, lecture) => sum + lecture.cards, 0);
+      const totalCards = validGids.size;
       const progress = totalCards ? Math.round((reviewed / totalCards) * 100) : 0;
 
       // Keep the legacy keys in step so the settings sync payload carries fresh values.
@@ -91,11 +101,7 @@ export const useProgressStore = create<ProgressState>((set) => ({
     }
   },
 
-  updateProgress: () => {
-    // Triggered after review session
-    set(state => ({
-      dueCount: Math.max(0, state.dueCount - 1),
-      progressPercent: Math.min(100, state.progressPercent + 1),
-    }));
+  updateProgress: async () => {
+    await useProgressStore.getState().loadStats();
   },
 }));

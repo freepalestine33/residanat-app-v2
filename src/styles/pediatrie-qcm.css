@@ -1,0 +1,435 @@
+.pediatrie-qcm-wrap {
+  max-width: 1040px;
+}
+
+.pediatrie-qcm-intro h1 {
+  margin-bottom: 0.45rem;
+  font-size: clamp(1.5rem, 3vw, 2rem);
+  letter-spacing: -0.04em;
+}
+
+.pediatrie-qcm-total {
+  margin-top: 0.8rem;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.pediatrie-qcm-filter-panel {
+  display: grid;
+  gap: 1rem;
+}
+
+.pediatrie-qcm-search {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
+  padding: 0 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--muted);
+}
+
+.pediatrie-qcm-search:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.pediatrie-qcm-search input {
+  width: 100%;
+  min-width: 0;
+  min-height: 2.8rem;
+  padding: 0.55rem 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.pediatrie-qcm-search input:focus {
+  box-shadow: none;
+}
+
+.pediatrie-qcm-selectors {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.pediatrie-qcm-selectors > label {
+  display: grid;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.pediatrie-qcm-resource-filter {
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.pediatrie-qcm-resource-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.pediatrie-qcm-resource-picker > summary {
+  min-height: 2.8rem;
+  padding: 0.72rem 2rem 0.72rem 0.75rem;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  list-style: none;
+}
+
+.pediatrie-qcm-resource-picker > summary::-webkit-details-marker { display: none; }
+.pediatrie-qcm-resource-picker > summary::after {
+  position: absolute;
+  top: 0.85rem;
+  right: 0.75rem;
+  content: '⌄';
+  color: var(--muted);
+}
+.pediatrie-qcm-resource-picker[open] > summary { border-color: var(--accent); }
+
+.pediatrie-qcm-resource-options {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 0.3rem);
+  right: 0;
+  left: 0;
+  max-height: min(19rem, 55vh);
+  overflow: auto;
+  padding: 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  box-shadow: 0 12px 30px rgb(0 0 0 / 16%);
+}
+
+.pediatrie-qcm-resource-options label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+  padding: 0.48rem;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.pediatrie-qcm-resource-options label:hover { background: var(--card2); }
+.pediatrie-qcm-resource-options label > span { overflow-wrap: anywhere; font-size: 0.74rem; }
+.pediatrie-qcm-resource-options small { color: var(--muted); font-size: 0.62rem; }
+.pediatrie-qcm-resource-options input { accent-color: var(--accent); }
+.pediatrie-qcm-resource-options > .muted { padding: 0.4rem; font-size: 0.72rem; }
+
+.pediatrie-qcm-clear-resources {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.68rem;
+}
+
+.pediatrie-qcm-toggle-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+}
+
+.pediatrie-qcm-toggle-row .check-filter {
+  margin: 0;
+}
+
+.pediatrie-qcm-toggle-row > .muted {
+  margin-left: auto;
+  font-size: 0.75rem;
+}
+
+.pediatrie-qcm-progress {
+  padding: 1rem 1.15rem;
+}
+
+.pediatrie-qcm-progress-heading,
+.pediatrie-qcm-progress-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.pediatrie-qcm-progress-heading > div {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  min-width: 0;
+}
+
+.pediatrie-qcm-progress-heading strong {
+  flex: 0 0 auto;
+  font-size: 1.35rem;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.pediatrie-qcm-progress-heading > div > span {
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pediatrie-qcm-progress-heading > .muted {
+  flex: 0 0 auto;
+  font-size: 0.72rem;
+}
+
+.pediatrie-qcm-progress-track {
+  display: flex;
+  width: 100%;
+  height: 0.55rem;
+  margin: 0.65rem 0 0.4rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--card2);
+}
+
+.pediatrie-qcm-progress-correct {
+  background: var(--green);
+  transition: width 0.2s ease;
+}
+
+.pediatrie-qcm-progress-incorrect {
+  background: var(--red);
+  transition: width 0.2s ease;
+}
+
+.pediatrie-qcm-progress-legend {
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pediatrie-qcm-list {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.pediatrie-qcm-question {
+  min-width: 0;
+  overflow: hidden;
+  margin: 0;
+  padding: clamp(0.85rem, 2.4vw, 1.2rem);
+}
+
+.pediatrie-qcm-question-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.7rem;
+}
+
+.pediatrie-qcm-question-header .eyebrow {
+  margin: 0 0 0.2rem;
+  line-height: 1.45;
+}
+
+.pediatrie-qcm-question-source,
+.pediatrie-qcm-context {
+  color: var(--muted);
+  font-size: 0.73rem;
+  line-height: 1.5;
+}
+
+.pediatrie-qcm-question-badges {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.35rem;
+}
+
+.pediatrie-qcm-correction-badge {
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+  font-size: 0.65rem;
+  font-weight: 650;
+}
+
+.pediatrie-qcm-correction-badge.is-unverified {
+  background: var(--orange-soft);
+  color: var(--orange);
+}
+
+.pediatrie-qcm-subject {
+  margin-bottom: 0.35rem;
+  color: var(--text-secondary);
+  font-size: 0.76rem;
+  font-weight: 650;
+}
+
+.pediatrie-qcm-context {
+  margin-bottom: 0.55rem;
+  padding: 0.55rem 0.7rem;
+  border-left: 2px solid var(--accent);
+  background: var(--accent-soft);
+}
+
+.pediatrie-qcm-prompt {
+  margin-bottom: 0.8rem;
+  font-size: 0.98rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.pediatrie-qcm-options {
+  margin-bottom: 0.75rem;
+}
+
+.pediatrie-qcm-options .option-row {
+  align-items: center;
+}
+
+.pediatrie-qcm-options .option-row input {
+  margin-top: 0.15rem;
+}
+
+.pediatrie-qcm-option-letter {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+.pediatrie-qcm-references {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-top: 0.7rem;
+}
+
+.pediatrie-qcm-reference {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0.24rem 0.48rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 0.66rem;
+}
+
+.pediatrie-qcm-empty {
+  color: var(--muted);
+}
+
+.pediatrie-qcm-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.8rem;
+  margin: 1rem 0 2rem;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+.pediatrie-qcm-resource-catalog {
+  margin-top: 1rem;
+}
+
+.pediatrie-qcm-resource-catalog > summary {
+  cursor: pointer;
+  color: var(--text);
+  font-size: 0.84rem;
+  font-weight: 650;
+}
+
+.pediatrie-qcm-resource-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+.pediatrie-qcm-resource-card {
+  min-width: 0;
+  padding: 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+
+.pediatrie-qcm-resource-card .eyebrow {
+  margin-bottom: 0.3rem;
+}
+
+.pediatrie-qcm-resource-card h3 {
+  margin-bottom: 0.3rem;
+  font-size: 0.84rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.pediatrie-qcm-resource-card .muted,
+.pediatrie-qcm-resource-note {
+  margin-top: 0.25rem;
+  overflow-wrap: anywhere;
+  font-size: 0.7rem;
+}
+
+.pediatrie-qcm-library-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.pediatrie-qcm-library-link h3 {
+  font-size: 0.95rem;
+}
+
+@media (max-width: 680px) {
+  .pediatrie-qcm-selectors {
+    grid-template-columns: 1fr;
+  }
+
+  .pediatrie-qcm-progress-heading,
+  .pediatrie-qcm-progress-heading > div {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 0.2rem;
+  }
+
+  .pediatrie-qcm-question-header {
+    flex-direction: column;
+  }
+
+  .pediatrie-qcm-question-badges {
+    justify-content: flex-start;
+  }
+
+  .pediatrie-qcm-library-link {
+    align-items: stretch;
+    flex-direction: column;
+  }
+}

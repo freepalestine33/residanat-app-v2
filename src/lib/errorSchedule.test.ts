@@ -31,8 +31,8 @@ function makeResult(partial: Partial<QuizResult> = {}): QuizResult {
 }
 
 describe('shared review intervals', () => {
-  it('exposes the predictable 1/3/7/14 day mapping and French labels', () => {
-    expect(REVIEW_INTERVAL_DAYS).toEqual({ again: 1, hard: 3, good: 7, easy: 14 });
+  it('exposes the predictable 1/2/4/5 day mapping and French labels', () => {
+    expect(REVIEW_INTERVAL_DAYS).toEqual({ again: 1, hard: 2, good: 4, easy: 5 });
     expect(REVIEW_RATINGS).toEqual(['again', 'hard', 'good', 'easy']);
     expect(REVIEW_RATING_LABELS).toEqual({ again: 'Encore', hard: 'Difficile', good: 'Bien', easy: 'Facile' });
   });
@@ -52,6 +52,18 @@ describe('parseReviewSchedule (untrusted details boundary)', () => {
   it('accepts a complete, consistent schedule embedded in generic details', () => {
     const schedule = buildReviewSchedule('good', NOW);
     expect(parseReviewSchedule({ kind: 'quiz', correct: true, answer: ['true'], ...schedule })).toEqual(schedule);
+  });
+
+  it('continues reading previously saved intervals after the interval update', () => {
+    expect(parseReviewSchedule({
+      nextReviewAt: NOW + 7 * DAY_MS,
+      reviewRating: 'good',
+      reviewIntervalDays: 7,
+    })).toEqual({
+      nextReviewAt: NOW + 7 * DAY_MS,
+      reviewRating: 'good',
+      reviewIntervalDays: 7,
+    });
   });
 
   it('rejects legacy details and missing fields', () => {

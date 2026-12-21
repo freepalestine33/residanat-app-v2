@@ -14,11 +14,18 @@ interface AuthState {
   initializeAuth: () => () => void;
   sendMagicLink: (email: string) => Promise<void>;
   signInWithPassword: (email: string, password: string) => Promise<void>;
-  signUpWithPassword: (email: string, password: string) => Promise<void>;
+  signUpWithPassword: (email: string, password: string, profile?: StudentProfile) => Promise<void>;
+  updateProfile: (profile: StudentProfile) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
   updatePassword: (password: string) => Promise<void>;
   signOut: () => Promise<void>;
   clearError: () => void;
+}
+
+export interface StudentProfile {
+  fullName: string;
+  studyYear: string;
+  wilaya: string;
 }
 
 export const useAuthStore = create<AuthState>((set) => ({
@@ -93,7 +100,7 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
-  signUpWithPassword: async (email, password) => {
+  signUpWithPassword: async (email, password, profile) => {
     if (!supabase) {
       set({ error: 'Add Supabase URL and publishable key to enable sign-in.' });
       return;
@@ -103,7 +110,14 @@ export const useAuthStore = create<AuthState>((set) => ({
       const { data, error } = await supabase.signUp({
         email: email.trim(),
         password,
-        options: { emailRedirectTo: window.location.origin },
+        options: {
+          emailRedirectTo: window.location.origin,
+          ...(profile ? { data: {
+            full_name: profile.fullName,
+            study_year: profile.studyYear,
+            wilaya: profile.wilaya,
+          } } : {}),
+        },
       });
       if (error) throw error;
       if (data.session) {
@@ -111,6 +125,27 @@ export const useAuthStore = create<AuthState>((set) => ({
       } else {
         set({ loading: false, success: 'Account created. Check your email once to confirm it, then sign in with your password.' });
       }
+    } catch (error) {
+      set({ loading: false, error: error instanceof Error ? error.message : String(error) });
+    }
+  },
+
+  updateProfile: async (profile) => {
+    if (!supabase) {
+      set({ error: 'Supabase is not configured.' });
+      return;
+    }
+    set({ loading: true, error: null, success: null });
+    try {
+      const { data, error } = await supabase.updateUser({
+        data: {
+          full_name: profile.fullName,
+          study_year: profile.studyYear,
+          wilaya: profile.wilaya,
+        },
+      });
+      if (error) throw error;
+      set({ user: data.user, loading: false, success: 'Profil étudiant enregistré.' });
     } catch (error) {
       set({ loading: false, error: error instanceof Error ? error.message : String(error) });
     }

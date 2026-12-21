@@ -161,7 +161,7 @@ export function GlobalPracticePage({ kind }: { kind: Kind }) {
     }
   };
 
-  const title = kind === 'quiz' ? 'Quiz global' : 'Vrai / faux global';
+  const title = kind === 'quiz' ? 'QCM globaux' : 'Vrai / faux global';
   return (
     <>
       <Header />
@@ -172,7 +172,7 @@ export function GlobalPracticePage({ kind }: { kind: Kind }) {
           <h1>{title}</h1>
           <p className="muted">
             {kind === 'quiz'
-              ? 'Mélangez les quiz des cours, choisissez le nombre de questions et lancez un mode examen avec correction à la fin.'
+              ? 'Mélangez les QCM des cours, choisissez le nombre de questions et lancez un mode examen avec correction à la fin.'
               : 'Entraînez-vous sur les affirmations de tous les cours ou limitez la session à un cours.'}
           </p>
           {loading && <p className="muted" role="status">Chargement des questions…</p>}

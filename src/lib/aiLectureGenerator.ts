@@ -1,5 +1,6 @@
 import { LectureSchema, type Lecture } from './schema';
 import { fetchQcmExamContext } from './qcmBank';
+import { loadPediatrieQcmContext } from '../data/pediatrieQcm';
 
 export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'openai';
 
@@ -19,11 +20,14 @@ export interface GenerateLectureInput {
   id: string;
   name: string;
   otrNumber?: number;
+  qcmTopic?: string;
+  usePediatrieQcmBank?: boolean;
 }
 
 export interface GenerateLectureResult {
   lecture: Lecture;
   warnings: string[];
+  qcmQuestionsIncluded?: number;
 }
 
 export const MEDICAL_AI_PROMPT_TEMPLATE = `Tu es un expert en pédagogie médicale et en QCM de résidanat (programme officiel ECN, en français).
@@ -123,6 +127,22 @@ Retourne STRICTEMENT et UNIQUEMENT un objet JSON valide conforme à la structure
   ]
 }`;
 
+const PEDIATRIE_QCM_BANK_INSTRUCTION = `RÈGLE PRIORITAIRE PÉDIATRIE — ces consignes remplacent les règles précédentes qui demandent de générer des quiz ou des vrai/faux. Une banque de QCM réels est déjà intégrée à l’application :
+- Produis uniquement les "keys" et les "cards" à partir du document fourni.
+- N’invente, ne reformule et n’extrais aucun QCM ni aucune affirmation vrai/faux.
+- Retourne obligatoirement "quiz": [] et "vf": [].
+- Traite tous les QCM réels présents dans le passage courant. Pour chacun, analyse l’énoncé, chaque proposition vraie et fausse, le statut du corrigé et toute explication disponible. Une proposition peut contenir plusieurs idées testables : sépare-les si cela améliore le rappel.
+- Transforme toutes les idées testables distinctes en cartes autosuffisantes, sans omettre pièges, exceptions, diagnostics différentiels, critères, chiffres, examens ni conduites à tenir explicitement présents. Une carte par idée quand nécessaire ; aucune limite globale de cartes sur l’ensemble de la génération.
+- Les points clés doivent servir de plan de révision dense et couvrir les grands axes testés. Les cartes doivent permettre de retrouver précisément les faits requis pour juger chaque proposition, y compris les propositions fausses et la raison de leur fausseté.
+- Utilise les QCM réels pour hiérarchiser les notions discriminantes et viser une couverture aussi complète que possible des questions de cette banque. Ne promets pas un score et n’affirme jamais comme certain un corrigé signalé comme incertain ou non vérifié. N’ajoute aucune information médicale absente des sources fournies.
+- Si le passage est trop dense pour une réponse complète, privilégie un sous-ensemble cohérent sans inventer ni compresser plusieurs faits en une carte vague ; le générateur redécoupera le passage si la réponse est tronquée.`;
+
+function getPromptTemplate(input: GenerateLectureInput): string {
+  return input.usePediatrieQcmBank
+    ? `${MEDICAL_AI_PROMPT_TEMPLATE}\n\n${PEDIATRIE_QCM_BANK_INSTRUCTION}`
+    : MEDICAL_AI_PROMPT_TEMPLATE;
+}
+
 /**
  * Normalizes and fixes common model schema mismatches before strict Zod parsing.
  */
@@ -163,7 +183,7 @@ export function sanitizeLecturePayload(raw: any, input: GenerateLectureInput): L
   const validCardIds = new Set(cards.map((c: any) => c.id));
   const fallbackCardId = cards[0].id;
 
-  const rawQuiz = Array.isArray(raw.quiz) ? raw.quiz : [];
+  const rawQuiz = input.usePediatrieQcmBank ? [] : Array.isArray(raw.quiz) ? raw.quiz : [];
   const quiz = rawQuiz.map((q: any, index: number) => {
     const rawOpts = Array.isArray(q.opts) ? q.opts : [];
     let opts = rawOpts.map((opt: any) => ({
@@ -202,7 +222,7 @@ export function sanitizeLecturePayload(raw: any, input: GenerateLectureInput): L
     };
   }).filter((q: any) => q.q);
 
-  const rawVf = Array.isArray(raw.vf) ? raw.vf : [];
+  const rawVf = input.usePediatrieQcmBank ? [] : Array.isArray(raw.vf) ? raw.vf : [];
   const vf = rawVf.map((v: any, index: number) => {
     const linkedCards = Array.isArray(v.cards)
       ? v.cards.filter((cid: string) => validCardIds.has(cid))
@@ -262,13 +282,13 @@ export function extractJsonFromAiResponse(rawText: string): unknown {
 }
 
 function buildPrompt(input: GenerateLectureInput, isMcqFocused?: boolean, examContext?: string): string {
-  return `${MEDICAL_AI_PROMPT_TEMPLATE}
+  return `${getPromptTemplate(input)}
 
 <metadata>
 Titre du cours attendu : ${input.name}
 Identifiant : ${input.id}
 ${input.otrNumber ? `Sujet OTR N° ${input.otrNumber}` : ''}
-${isMcqFocused ? 'Attention : Le document source contient des QCM / questions d’examen. Extrais-les fidèlement.' : ''}
+${isMcqFocused && !input.usePediatrieQcmBank ? 'Attention : Le document source contient des QCM / questions d’examen. Extrais-les fidèlement.' : ''}
 </metadata>
 ${examContext ? `\n${examContext}\n` : ''}
 <texte_source>
@@ -414,44 +434,51 @@ export function fitGroqRequest(args: {
   return { source, maxTokens, estimatedInputTokens, truncated };
 }
 
-function groqPromptParts(input: GenerateLectureInput, isMcqFocused?: boolean, examContext?: string): { before: string; after: string } {
+function groqPromptParts(input: GenerateLectureInput, isMcqFocused?: boolean): { before: string; after: string } {
   return {
-    before: `${MEDICAL_AI_PROMPT_TEMPLATE}
+    before: `${getPromptTemplate(input)}
 
 <metadata>
 Titre du cours attendu : ${input.name}
 Identifiant : ${input.id}
 ${input.otrNumber ? `Sujet OTR N° ${input.otrNumber}` : ''}
-${isMcqFocused ? 'Attention : Le document source contient des QCM / questions d’examen. Extrais-les fidèlement.' : ''}
+${isMcqFocused && !input.usePediatrieQcmBank ? 'Attention : Le document source contient des QCM / questions d’examen. Extrais-les fidèlement.' : ''}
 </metadata>
-${examContext ? `\n${examContext}\n` : ''}
 <texte_source>
 `,
-    after: `
+    after: input.usePediatrieQcmBank ? `
 </texte_source>
 
-Reste dans la limite de la réponse pour ce passage : jusqu'à 12 cartes, 6 QCM (chacun avec 4 à 5 propositions) et 8 affirmations vrai/faux.
+Pour ce cours de pédiatrie, rends les points clés et les cartes demandés, sans aucun QCM ni vrai/faux. Réponds avec "quiz": [] et "vf": [].
+Réponds uniquement par l'objet JSON :` : `
+</texte_source>
+
+Reste dans la limite de la réponse pour ce passage : jusqu'à 12 cartes, 6 QCM (chacun avec 4 à 5 propositions) et 8 affirmations vrai/faux. Il n'y a pas de limite globale au nombre de cartes : traite chaque passage et chaque notion testable sans en omettre.
 Le champ "vf" est OBLIGATOIRE et doit contenir AU MINIMUM 5 affirmations (mélange de vraies et de fausses). Ne le laisse jamais vide.
 Varie le nombre de bonnes réponses d'un QCM à l'autre (ne mets pas toujours le même nombre de "ok": true) et lie chaque question/VF à des "cards" existantes.
 Génère dès maintenant l'objet JSON du cours interactif. Réponds uniquement par l'objet JSON :`,
   };
 }
 
-function splitSource(source: string, chunkChars: number, maxChunks: number): { chunks: string[]; omitted: boolean } {
-  if (source.length <= chunkChars) return { chunks: [source], omitted: false };
+export function splitSource(source: string, chunkChars: number): string[] {
+  if (!source) return [];
+  if (chunkChars < 1) throw new Error('La taille de passage doit être supérieure à zéro.');
   const chunks: string[] = [];
   let offset = 0;
-  while (offset < source.length && chunks.length < maxChunks) {
+  while (offset < source.length) {
     let end = Math.min(source.length, offset + chunkChars);
     if (end < source.length) {
+      const minimumBreak = offset + Math.floor(chunkChars * 0.6);
+      const paragraphBreak = source.lastIndexOf('\n\n', end);
       const lineBreak = source.lastIndexOf('\n', end);
-      if (lineBreak > offset + Math.floor(chunkChars * 0.6)) end = lineBreak;
+      if (paragraphBreak >= minimumBreak) end = paragraphBreak + 2;
+      else if (lineBreak >= minimumBreak) end = lineBreak + 1;
     }
-    const piece = source.slice(offset, end).trim();
-    if (piece) chunks.push(piece);
+    if (end <= offset) end = Math.min(source.length, offset + chunkChars);
+    chunks.push(source.slice(offset, end));
     offset = end;
   }
-  return { chunks, omitted: offset < source.length };
+  return chunks;
 }
 
 function mergeLectures(parts: Lecture[], input: GenerateLectureInput): Lecture {
@@ -504,11 +531,16 @@ function mergeLectures(parts: Lecture[], input: GenerateLectureInput): Lecture {
   });
 }
 
-function groqCooldownMs(reservedTokens: number): number {
-  return Math.ceil((reservedTokens / GROQ_ON_DEMAND_TPM) * 65_000);
-}
+const GROQ_REQUEST_INTERVAL_MS = 61_000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+class GroqChunkingRequiredError extends Error {
+  constructor() {
+    super('Le passage dépasse la capacité de traitement Groq.');
+    this.name = 'GroqChunkingRequiredError';
+  }
+}
 
 async function requestGroqLecture(
   input: GenerateLectureInput,
@@ -517,17 +549,18 @@ async function requestGroqLecture(
   before: string,
   after: string,
   source: string,
-): Promise<{ lecture: Lecture; reservedTokens: number; warnings: string[] }> {
-  let currentSource = source;
-  let warnings: string[] = [];
-
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  onProgress?: (message: string) => void,
+): Promise<{ lecture: Lecture; warnings: string[] }> {
+  while (true) {
     const fit = fitGroqRequest({
       system: GROQ_SYSTEM_PROMPT,
       before,
       after,
-      source: currentSource,
+      source,
     });
+    if (fit.truncated) {
+      throw new Error('Un passage dépasserait le quota Groq et risquerait d’être omis. La génération est arrêtée pour éviter un cours incomplet.');
+    }
     const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
       headers: {
@@ -549,17 +582,14 @@ async function requestGroqLecture(
     if (response.ok) {
       const data = await response.json();
       const rawContent = data.choices?.[0]?.message?.content;
-      if (!rawContent) throw new Error('Groq a renvoyé une réponse vide.');
       if (data.choices?.[0]?.finish_reason === 'length') {
-        warnings = [...warnings, 'La réponse Groq a été coupée par la limite de jetons. Le cours reste incomplet sur ce passage.'];
+        throw new GroqChunkingRequiredError();
       }
+      if (!rawContent) throw new Error('Groq a renvoyé une réponse vide.');
       const parsedJson = extractJsonFromAiResponse(rawContent);
       return {
         lecture: sanitizeLecturePayload(parsedJson, input),
-        reservedTokens: fit.estimatedInputTokens + fit.maxTokens,
-        warnings: fit.truncated
-          ? [...warnings, 'Une partie du passage a été raccourcie pour rester sous les 8 000 jetons Groq.']
-          : warnings,
+        warnings: [],
       };
     }
 
@@ -573,22 +603,19 @@ async function requestGroqLecture(
     }
 
     const tooLarge = response.status === 413 || /request too large/i.test(message);
-    const rateLimited = response.status === 429 && !tooLarge;
-    if (tooLarge && attempt < 2) {
-      currentSource = currentSource.slice(0, Math.floor(currentSource.length * 0.6));
-      warnings = [...warnings, 'Groq a encore refusé la taille de la requête. Le passage a été réduit.'];
-      continue;
-    }
-    if (rateLimited && attempt < 2) {
+    if (tooLarge) throw new GroqChunkingRequiredError();
+    if (response.status === 429) {
       const waitMatch = message.match(/try again in ([0-9.]+)s/i);
-      const waitMs = waitMatch ? Math.ceil(Number(waitMatch[1]) * 1000) + 750 : 20_000;
+      const waitMs = Math.max(
+        GROQ_REQUEST_INTERVAL_MS,
+        waitMatch ? Math.ceil(Number(waitMatch[1]) * 1000) + 750 : 0,
+      );
+      onProgress?.(`Limite Groq atteinte : nouvelle tentative dans ${Math.ceil(waitMs / 1000)} s… La génération reprendra automatiquement.`);
       await sleep(waitMs);
       continue;
     }
     throw new Error(`Groq API : ${message}`);
   }
-
-  throw new Error('Groq API : la requête reste trop volumineuse pour le quota de 8 000 jetons par minute.');
 }
 
 /**
@@ -604,41 +631,50 @@ export async function generateLectureWithGroq(
   }
 
   const model = options.model || 'openai/gpt-oss-120b';
-  const { before, after } = groqPromptParts(input, options.isMcqFocused, options.examContext);
+  const { before, after } = groqPromptParts(input, options.isMcqFocused);
   const probe = fitGroqRequest({
     system: GROQ_SYSTEM_PROMPT,
     before,
     after,
     source: input.text,
   });
-  const split = splitSource(input.text, Math.max(probe.source.length, 800), 3);
+  const split = splitSource(input.text, probe.source.length);
   const warnings: string[] = [];
-  if (split.chunks.length > 1) {
-    warnings.push(`Le document a été découpé en ${split.chunks.length} parties pour respecter le quota gratuit Groq (8 000 jetons par minute).`);
+  if (split.length > 1) {
+    warnings.push('Les sources ont été découpées en passages pour respecter le quota gratuit Groq (8 000 jetons par minute).');
   }
-  if (split.omitted) {
-    warnings.push('La fin du document n’a pas été envoyée : le quota Groq ne permet que trois parties par génération.');
-  }
-
   const lectures: Lecture[] = [];
-  let reservedTokens = 0;
-  for (let index = 0; index < split.chunks.length; index += 1) {
-    if (index > 0) {
-      const waitMs = groqCooldownMs(reservedTokens);
+  let index = 0;
+  let requestCount = 0;
+  while (index < split.length) {
+    if (requestCount > 0) {
       options.onProgress?.(
-        `Quota Groq : pause de ${Math.ceil(waitMs / 1000)} s avant la partie ${index + 1}/${split.chunks.length}…`,
+        `Quota Groq : pause de ${Math.ceil(GROQ_REQUEST_INTERVAL_MS / 1000)} s avant le passage ${index + 1}/${split.length}…`,
       );
-      await sleep(waitMs);
+      await sleep(GROQ_REQUEST_INTERVAL_MS);
     }
     options.onProgress?.(
-      split.chunks.length > 1
-        ? `Génération Groq, partie ${index + 1}/${split.chunks.length}…`
+      split.length > 1
+        ? `Génération Groq, passage ${index + 1}/${split.length}…`
         : 'Génération Groq en cours…',
     );
-    const result = await requestGroqLecture(input, apiKey, model, before, after, split.chunks[index]);
-    lectures.push(result.lecture);
-    reservedTokens = result.reservedTokens;
-    warnings.push(...result.warnings);
+    requestCount += 1;
+    try {
+      const result = await requestGroqLecture(input, apiKey, model, before, after, split[index], options.onProgress);
+      lectures.push(result.lecture);
+      warnings.push(...result.warnings);
+      index += 1;
+    } catch (error) {
+      if (!(error instanceof GroqChunkingRequiredError)) throw error;
+
+      const source = split[index];
+      if (source.length < 2) {
+        throw new Error('Groq coupe encore la réponse pour un passage minimal. Réessayez avec un autre modèle ou une source plus concise.');
+      }
+      const smallerPassages = splitSource(source, Math.ceil(source.length / 2));
+      split.splice(index, 1, ...smallerPassages);
+      warnings.push('Un passage trop dense a été subdivisé pour éviter de perdre des notions dans une réponse tronquée.');
+    }
   }
 
   return {
@@ -773,18 +809,64 @@ export async function generateLecture(
   input: GenerateLectureInput,
   options: GenerateLectureOptions
 ): Promise<GenerateLectureResult> {
-  // Injecte les questions d'annales de la banque QCM OTR comme référence de priorité.
-  const examContext = options.examContext ?? await fetchQcmExamContext(input).catch(() => '');
-  const enriched = examContext ? { ...options, examContext } : options;
   const provider = options.provider || 'gemini';
-  if (provider === 'gemini') {
-    return generateLectureWithGemini(input, enriched);
+  let sourceInput = input;
+  let qcmQuestionsIncluded: number | undefined;
+  const qcmWarnings: string[] = [];
+  let qcmText = options.examContext ?? '';
+  let fullQcmText = qcmText;
+
+  if (input.usePediatrieQcmBank && !options.examContext) {
+    try {
+      const qcm = await loadPediatrieQcmContext(input.qcmTopic, input.name);
+      qcmText = qcm.text;
+      fullQcmText = qcm.text;
+      qcmQuestionsIncluded = qcm.count;
+      if (!qcm.count) qcmWarnings.push('Aucun QCM réel correspondant à ce cours n’a été trouvé ; les points clés et cartes seront générés à partir du document fourni.');
+    } catch (reason) {
+      qcmWarnings.push(`La banque QCM pédiatrique n’a pas pu être chargée : ${reason instanceof Error ? reason.message : String(reason)}.`);
+    }
+  } else if (!options.examContext) {
+    try {
+      const qcm = await fetchQcmExamContext({ ...input, topic: input.qcmTopic });
+      qcmText = qcm.text;
+      fullQcmText = qcm.fullText;
+      qcmQuestionsIncluded = qcm.configured ? qcm.count : undefined;
+      if (provider === 'groq') {
+        if (!qcm.configured) qcmWarnings.push('Supabase n’est pas configuré : génération à partir du document du professeur uniquement.');
+        else if (!qcm.count) qcmWarnings.push('Aucun QCM corrigé correspondant n’a été trouvé ; vérifiez la couverture de la banque avant publication.');
+      }
+    } catch (reason) {
+      if (provider === 'groq') {
+        qcmWarnings.push(`La banque QCM n’a pas pu être chargée : ${reason instanceof Error ? reason.message : String(reason)}.`);
+      }
+    }
   }
+
   if (provider === 'groq') {
-    return generateLectureWithGroq(input, enriched);
+    sourceInput = {
+      ...input,
+      text: [
+        `<cours_professeur>\n${input.text}\n</cours_professeur>`,
+        ...(fullQcmText ? [fullQcmText] : []),
+      ].join('\n\n'),
+    };
   }
-  if (provider === 'openrouter') {
-    return generateLectureWithOpenRouter(input, enriched);
+  const enriched = qcmText ? { ...options, examContext: qcmText } : options;
+
+  let result: GenerateLectureResult;
+  if (provider === 'gemini') {
+    result = await generateLectureWithGemini(input, enriched);
+  } else if (provider === 'groq') {
+    result = await generateLectureWithGroq(sourceInput, { ...options, examContext: undefined });
+  } else if (provider === 'openrouter') {
+    result = await generateLectureWithOpenRouter(input, enriched);
+  } else {
+    result = await generateLectureWithOpenAi(input, enriched);
   }
-  return generateLectureWithOpenAi(input, enriched);
+  return {
+    ...result,
+    warnings: [...qcmWarnings, ...result.warnings],
+    ...(qcmQuestionsIncluded !== undefined ? { qcmQuestionsIncluded } : {}),
+  };
 }

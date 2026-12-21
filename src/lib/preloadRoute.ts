@@ -1,12 +1,10 @@
 const routeImports: Record<string, () => Promise<unknown>> = {
   '/study': () => import('../pages/StudyPage'),
-  '/programme': () => import('../pages/ProgrammePage'),
   '/lectures': () => import('../pages/LecturesPage'),
   '/draft': () => import('../pages/DraftPreviewPage'),
   '/progress': () => import('../pages/ProgressPage'),
   '/lecture': () => import('../pages/LecturePage'),
   '/quiz': () => import('../pages/GlobalPracticePage'),
-  '/vf': () => import('../pages/GlobalPracticePage'),
   '/notes': () => import('../pages/NotesPage'),
   '/settings': () => import('../pages/SettingsPage'),
 };

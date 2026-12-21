@@ -23,6 +23,7 @@ import {
 } from '../lib/errorSchedule';
 import { loadAllLectures } from '../data/lectures';
 import { CardWebSearchButton } from '../components/ui/CardWebSearchButton';
+import { CardHighlightButton, CardHighlightText } from '../components/ui/CardHighlight';
 import { CardNoteControl } from '../components/ui/CardNoteControl';
 import { CardSpeakButton } from '../components/ui/CardSpeakButton';
 import { CardAddControl } from '../components/ui/CardAddControl';
@@ -437,7 +438,7 @@ export const StudyPage: React.FC = () => {
             </div>
             <span className="study-method-mark"><span>FSRS</span><small>révision<br />espacée</small></span>
           </div>
-          <p className="muted study-storage-note">Vos réponses, votre progression et la carte en cours sont enregistrées au fil de la session. Connectez-vous pour la reprendre sur vos autres appareils. Répondez puis évaluez chaque carte : Encore 1 jour · Difficile 3 jours · Bien 7 jours · Facile 14 jours. Chaque réponse incorrecte à un quiz ou vrai/faux planifie une reprise ; après une question vérifiée, choisissez son prochain intervalle parmi les mêmes choix.</p>
+          <p className="muted study-storage-note">Vos réponses, votre progression et la carte en cours sont enregistrées au fil de la session. Connectez-vous pour la reprendre sur vos autres appareils. Répondez puis évaluez chaque carte : Encore 1 jour · Difficile 2 jours · Bien 4 jours · Facile 5 jours. Chaque réponse incorrecte à un QCM ou vrai/faux planifie une reprise ; après une question vérifiée, choisissez son prochain intervalle parmi les mêmes choix.</p>
           <div className="btn-row">
             {!current && savedSession && questionQueue.length === 0 && <button type="button" className="btn" disabled={!cardsReady} onClick={resumeSession}>
               {cardsReady ? `Continuer la session · ${savedSession.index + 1}/${savedSession.cardIds.length}` : 'Chargement de la session…'}
@@ -457,11 +458,12 @@ export const StudyPage: React.FC = () => {
         </section>}
 
         {current && questionQueue.length === 0 && (
-          <article className="panel study-session study-active-session" aria-live="polite">
+          <article className="panel study-session study-active-session" aria-live="polite" data-card-key={`${current.lectureId}.${current.card.id}`}>
             <div className="study-session-topline">
               <div><p className="eyebrow">Carte en cours</p><p className="muted"><Link className="text-link" to={`/lecture/${current.lectureId}`}>{current.lectureName}</Link></p></div>
               <div className="study-session-actions-top">
                 <CardWebSearchButton lectureName={current.lectureName} question={current.card.q} answer={current.card.a} />
+                <CardHighlightButton lectureId={current.lectureId} cardId={current.card.id} />
                 <CardNoteControl relation={`card:${current.lectureId}.${current.card.id}`} label={`Carte · ${current.lectureName}`} question={current.card.q} answer={current.card.a} />
                 <CardSpeakButton question={current.card.q} answer={current.card.a} />
                 <CardEditControl lectureId={current.lectureId} card={current.card} label={current.lectureName} />
@@ -470,8 +472,8 @@ export const StudyPage: React.FC = () => {
               </div>
             </div>
             <div className="study-session-track" aria-label={`Progression de la session : ${index + 1} sur ${queue.length}`}><span style={{ width: `${((index + 1) / queue.length) * 100}%` }} /></div>
-            <h2 className="study-prompt">{current.card.q}</h2>
-            {current.card.src && <p className="muted">Source : {current.card.src}</p>}
+            <h2 className="study-prompt"><CardHighlightText lectureName={current.lectureName} lectureId={current.lectureId} cardId={current.card.id} text={current.card.q} /></h2>
+            {current.card.src && <p className="muted">Source : <CardHighlightText lectureName={current.lectureName} lectureId={current.lectureId} cardId={current.card.id} text={current.card.src} /></p>}
             {!revealed ? <button type="button" className="btn" onClick={() => {
               const session = savedSession ? { ...savedSession, revealed: true, updatedAt: Date.now() } : null;
               if (!session) return;
@@ -482,7 +484,7 @@ export const StudyPage: React.FC = () => {
               });
             }}>Afficher la réponse</button> : (
               <div className="answer-block">
-                <p>{current.card.a}</p>
+                <p><CardHighlightText lectureName={current.lectureName} lectureId={current.lectureId} cardId={current.card.id} text={current.card.a} /></p>
                 <p className="muted rating-hint">Quand souhaitez-vous revoir cette carte ?</p>
                 <div className="rating-row">{CARD_RATINGS.map(({ rating, fsrs }) => <button key={rating} type="button" className={`btn rating-${REVIEW_RATING_LABELS[rating].toLowerCase()}`} disabled={busy} onClick={() => void rate(fsrs)}>{REVIEW_RATING_LABELS[rating]} · {REVIEW_INTERVAL_DAYS[rating]}j</button>)}</div>
               </div>
@@ -494,7 +496,7 @@ export const StudyPage: React.FC = () => {
           <div className="study-session-topline">
             <div className="study-review-course">
               <button type="button" className="btn ghost btn-sm study-review-back" aria-label="Retour aux révisions" title="Retour aux révisions" onClick={leaveQuestionReview}><ArrowLeft size={16} /></button>
-              <div><p className="eyebrow">{currentQuestion.kind === 'quiz' ? 'Quiz à reprendre' : 'Vrai / faux à reprendre'}</p><p className="muted"><Link className="text-link" to={`/lecture/${currentQuestion.lectureId}?tab=${currentQuestion.kind}`}>{currentQuestion.lectureName}</Link></p></div>
+              <div><p className="eyebrow">{currentQuestion.kind === 'quiz' ? 'QCM à reprendre' : 'Vrai / faux à reprendre'}</p><p className="muted"><Link className="text-link" to={`/lecture/${currentQuestion.lectureId}?tab=${currentQuestion.kind}`}>{currentQuestion.lectureName}</Link></p></div>
             </div>
             <span className="study-step-count">{String(questionIndex + 1).padStart(2, '0')} <span>/ {String(questionQueue.length).padStart(2, '0')}</span></span>
           </div>
@@ -549,13 +551,13 @@ export const StudyPage: React.FC = () => {
             <div className="revision-schedule-status">
               {dueQuestions.length > 0 ? <>
                 <strong className="revision-schedule-due">{dueQuestions.length} question{dueQuestions.length === 1 ? '' : 's'} à revoir maintenant</strong>
-                <span className="muted">{dueQuestions.filter((item) => item.kind === 'quiz').length} quiz · {dueQuestions.filter((item) => item.kind === 'vf').length} vrai/faux{nextUpcomingAt !== null ? ` · prochaine reprise : ${formatDueDate(nextUpcomingAt, Date.now())}` : ''}</span>
+                <span className="muted">{dueQuestions.filter((item) => item.kind === 'quiz').length} QCM · {dueQuestions.filter((item) => item.kind === 'vf').length} vrai/faux{nextUpcomingAt !== null ? ` · prochaine reprise : ${formatDueDate(nextUpcomingAt, Date.now())}` : ''}</span>
               </> : upcomingQuestions.length > 0 ? <>
                 <strong>Aucune question à revoir maintenant</strong>
                 <span className="muted">Prochaine reprise : {formatDueDate(upcomingQuestions[0].dueAt, Date.now())} · {upcomingQuestions.length} question{upcomingQuestions.length === 1 ? '' : 's'} à venir</span>
               </> : <>
                 <strong>Aucune reprise planifiée</strong>
-                <span className="muted">Les réponses incorrectes aux quiz et vrai/faux apparaîtront ici, puis reviendront à la date choisie.</span>
+                <span className="muted">Les réponses incorrectes aux QCM et vrai/faux apparaîtront ici, puis reviendront à la date choisie.</span>
               </>}
             </div>
             {dueQuestions.length > 0 && <button className="btn" type="button" onClick={() => startQuestionReview(dueQuestions)}>Revoir les questions dues · {dueQuestions.length}</button>}
@@ -576,7 +578,7 @@ export const StudyPage: React.FC = () => {
                 <span className="revision-course-counts">
                   {dateLabel && <span className={hasDueNow ? 'pill due' : 'pill'}>{dateLabel}</span>}
                   {group.cards.length > 0 && <span>{group.due} cartes dues</span>}
-                  {dueQuiz.length > 0 && <span className="revision-count-due">{dueQuiz.length} quiz à revoir</span>}
+                  {dueQuiz.length > 0 && <span className="revision-count-due">{dueQuiz.length} QCM à revoir</span>}
                   {dueVf.length > 0 && <span className="revision-count-due">{dueVf.length} vrai/faux à revoir</span>}
                   {group.upcomingQuestions.length > 0 && <span>{group.upcomingQuestions.length} à venir</span>}
                 </span>
@@ -588,15 +590,15 @@ export const StudyPage: React.FC = () => {
                 </div>}
                 {group.dueQuestions.length > 0 && <div className="revision-schedule-block revision-due-block">
                   <div className="revision-schedule-block-head"><strong>À revoir</strong><span className="pill due">Aujourd’hui</span></div>
-                  <p className="muted">{dueQuiz.length} quiz · {dueVf.length} vrai/faux</p>
+                  <p className="muted">{dueQuiz.length} QCM · {dueVf.length} vrai/faux</p>
                   <div className="revision-schedule-actions">
-                    {dueQuiz.length > 0 && <button className="btn ghost btn-sm" type="button" onClick={() => startQuestionReview(dueQuiz)}>Revoir les quiz · {dueQuiz.length}</button>}
+                    {dueQuiz.length > 0 && <button className="btn ghost btn-sm" type="button" onClick={() => startQuestionReview(dueQuiz)}>Revoir les QCM · {dueQuiz.length}</button>}
                     {dueVf.length > 0 && <button className="btn ghost btn-sm" type="button" onClick={() => startQuestionReview(dueVf)}>Revoir le vrai / faux · {dueVf.length}</button>}
                   </div>
                 </div>}
                 {group.upcomingQuestions.length > 0 && nextGroupUpcomingAt !== null && <div className="revision-schedule-block revision-upcoming-block">
                   <div className="revision-schedule-block-head"><strong>À venir</strong><span className="pill">{formatDueDate(nextGroupUpcomingAt, Date.now())}</span></div>
-                  <p className="muted">{upcomingQuiz.length} quiz · {upcomingVf.length} vrai/faux</p>
+                  <p className="muted">{upcomingQuiz.length} QCM · {upcomingVf.length} vrai/faux</p>
                 </div>}
               </div>
             </details>;

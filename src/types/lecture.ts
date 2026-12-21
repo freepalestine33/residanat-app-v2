@@ -8,6 +8,7 @@ export interface Lecture {
   progId?: string | null;
   otrNumber?: number;
   moduleId?: string | null;
+  subfolder?: string | null;
   name: string;
   keys: string[];
   contrasts: string[];
@@ -23,6 +24,7 @@ export interface LectureMeta {
   progId: string | null;
   otrNumber?: number;
   moduleId?: string | null;
+  subfolder?: string | null;
   name: string;
   cards: number;
   quiz: number;

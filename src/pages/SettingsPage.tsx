@@ -2,15 +2,11 @@ import { useEffect, useState } from 'react';
 import { Header } from '../components/layout/Header';
 import { TabBar } from '../components/layout/TabBar';
 import { coreTabs } from '../components/layout/tabs';
-import { db, type UserLecture } from '../db/db';
+import { db } from '../db/db';
 import { blobToBase64 } from '../lib/images';
-import { LectureSchema } from '../lib/schema';
-import { queueSyncChange } from '../lib/syncEvents';
 import { useAuthStore } from '../stores/authStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSyncStore } from '../stores/syncStore';
-import { createId } from '../lib/createId';
-import { deleteUserLecture as deleteUserLectureRecord } from '../lib/userLectureActions';
 import { formatMediaBytes, getMediaUsage, MEDIA_LIMIT_BYTES } from '../lib/mediaUsage';
 
 const LOCAL_KEYS = [
@@ -33,23 +29,31 @@ const LOCAL_KEYS = [
 ];
 
 export function SettingsPage() {
-  const { user, configured, loading: authLoading, error: authError, sendMagicLink, signOut, clearError } = useAuthStore();
+  const { user, configured, loading: authLoading, error: authError, success: authSuccess, sendMagicLink, signOut, updateProfile, clearError } = useAuthStore();
   const { status, error: syncError, initialChoiceRequired, syncNow, chooseInitialSync } = useSyncStore();
-  const { theme, setTheme, studyTrack, setStudyTrack } = useSettingsStore();
+  const { theme, setTheme } = useSettingsStore();
   const [email, setEmail] = useState('');
   const [sent, setSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [exportError, setExportError] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
-  const [importedLectures, setImportedLectures] = useState<UserLecture[]>([]);
   const [mediaUsage, setMediaUsage] = useState<number | null>(null);
   const [pendingSync, setPendingSync] = useState<number | null>(null);
+  const [profileEditing, setProfileEditing] = useState(false);
+  const [fullName, setFullName] = useState('');
+  const [studyYear, setStudyYear] = useState('');
+  const [wilaya, setWilaya] = useState('');
 
   const refreshPendingSync = async () => setPendingSync(await db.syncQueue.count().catch(() => null));
-  const refreshImported = async () => setImportedLectures(await db.userLectures.toArray());
-  useEffect(() => { void refreshImported(); void refreshPendingSync(); }, []);
+  useEffect(() => { void refreshPendingSync(); }, []);
   useEffect(() => { void getMediaUsage().then(setMediaUsage).catch(() => setMediaUsage(null)); }, []);
+  useEffect(() => {
+    const metadata = user?.user_metadata as Record<string, unknown> | undefined;
+    setFullName(typeof metadata?.full_name === 'string' ? metadata.full_name : '');
+    setStudyYear(typeof metadata?.study_year === 'string' ? metadata.study_year : '');
+    setWilaya(typeof metadata?.wilaya === 'string' ? metadata.wilaya : '');
+  }, [user]);
 
   const sendLink = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -119,40 +123,6 @@ export function SettingsPage() {
     }
   };
 
-  const importLecture = async (file?: File) => {
-    if (!file) return;
-    setExportError('');
-    try {
-      const source: unknown = JSON.parse(await file.text());
-      const lecture = LectureSchema.parse(source);
-      const id = createId();
-      const content = { ...lecture, id: createId().replaceAll('-', ''), progId: null };
-      const updatedAt = Date.now();
-      const imported = { id, name: content.name, content, updatedAt };
-      await db.userLectures.put(imported);
-      await queueSyncChange('lectures', id, 'upsert', {
-        id,
-        name: imported.name,
-        content: { ...content },
-        updated_at: new Date(updatedAt).toISOString(),
-        deleted_at: null,
-      });
-      await refreshImported();
-      setMessage(`Imported “${imported.name}”.`);
-    } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : String(reason));
-    }
-  };
-
-  const deleteLecture = async (lecture: UserLecture) => {
-    try {
-      await deleteUserLectureRecord(lecture.id);
-      await refreshImported();
-    } catch (reason) {
-      setExportError(reason instanceof Error ? reason.message : String(reason));
-    }
-  };
-
   const runSync = async () => {
     if (!user) return;
     setBusy(true);
@@ -169,23 +139,28 @@ export function SettingsPage() {
     void refreshPendingSync();
   };
 
+  const logOut = async () => {
+    setBusy(true);
+    await signOut();
+    setBusy(false);
+  };
+
+  const saveProfile = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    clearError();
+    if (!fullName.trim() || !studyYear || !wilaya.trim()) {
+      useAuthStore.setState({ error: 'Renseignez votre nom, votre année d’étude et votre wilaya.' });
+      return;
+    }
+    await updateProfile({ fullName: fullName.trim(), studyYear, wilaya: wilaya.trim() });
+    if (!useAuthStore.getState().error) setProfileEditing(false);
+  };
+
   return (
     <>
       <Header />
       <TabBar tabs={coreTabs} />
       <main className="wrap settings-wrap">
-        <section className="panel settings-section">
-          <p className="eyebrow">Votre cursus</p>
-          <h2>Quel programme souhaitez-vous suivre ?</h2>
-          <p className="muted">Le choix du cursus adapte les modules affichés dans le Programme.</p>
-          <label>
-            <span className="field-label">Niveau d’études</span>
-            <select value={studyTrack} onChange={(event) => setStudyTrack(event.target.value as 'residency' | 'fifth-year')}>
-              <option value="residency">Résidanat — programme officiel d’Oran (209 cours)</option>
-              <option value="fifth-year">5e année médecine — modules OTR, pédiatrie et psychiatrie</option>
-            </select>
-          </label>
-        </section>
         <section className="panel appearance-panel">
           <div>
             <p className="eyebrow">Apparence</p>
@@ -201,6 +176,11 @@ export function SettingsPage() {
         <section className="panel settings-section">
           <p className="eyebrow">Compte · synchronisation hors ligne</p>
           <h2>Compte et synchronisation</h2>
+          {configured && user && (
+            <button className="btn ghost" type="button" disabled={busy || authLoading} onClick={() => void logOut()}>
+              {busy || authLoading ? 'Déconnexion…' : 'Se déconnecter'}
+            </button>
+          )}
           {!configured && <p className="notice error">La connexion cloud n’est pas configurée. Renseignez l’URL Supabase et la clé anon dans l’environnement de déploiement.</p>}
           {configured && !user && (
             <form className="note-form" onSubmit={(event) => void sendLink(event)}>
@@ -216,7 +196,49 @@ export function SettingsPage() {
           )}
           {user && (
             <>
-              <p className="muted">Connecté en tant que {user.email ?? 'votre compte'}.</p>
+              <article className="student-profile-card">
+                <div className="student-profile-avatar" aria-hidden="true">
+                  {(fullName.trim()[0] || user.email?.[0] || 'E').toUpperCase()}
+                </div>
+                <div className="student-profile-main">
+                  <p className="eyebrow">Profil étudiant</p>
+                  <h3>{fullName.trim() || 'Étudiant EasyMed'}</h3>
+                  <div className="student-profile-details">
+                    <span>{user.email}</span>
+                    <span>{studyYear || 'Année non renseignée'}</span>
+                    <span>{wilaya || 'Wilaya non renseignée'}</span>
+                  </div>
+                </div>
+                <button className="btn ghost btn-sm student-profile-edit" type="button" onClick={() => setProfileEditing((value) => !value)}>
+                  {profileEditing ? 'Fermer' : 'Modifier'}
+                </button>
+              </article>
+              {profileEditing && (
+                <form className="note-form student-profile-form" onSubmit={(event) => void saveProfile(event)}>
+                  <label>
+                    <span className="field-label">Nom complet</span>
+                    <input type="text" autoComplete="name" required value={fullName} onChange={(event) => setFullName(event.target.value)} />
+                  </label>
+                  <div className="student-profile-form-grid">
+                    <label>
+                      <span className="field-label">Année de médecine</span>
+                      <select required value={studyYear} onChange={(event) => setStudyYear(event.target.value)}>
+                        <option value="">Sélectionner</option>
+                        {['1ère année','2e année','3e année','4e année','5e année','6e année','Résidanat'].map((year) => <option key={year} value={year}>{year}</option>)}
+                      </select>
+                    </label>
+                    <label>
+                      <span className="field-label">Wilaya</span>
+                      <input type="text" autoComplete="address-level1" required value={wilaya} onChange={(event) => setWilaya(event.target.value)} list="settings-wilayas-list" />
+                      <datalist id="settings-wilayas-list">
+                        {['Adrar','Chlef','Laghouat','Oum El Bouaghi','Batna','Béjaïa','Biskra','Béchar','Blida','Bouira','Tamanrasset','Tébessa','Tlemcen','Tiaret','Tizi Ouzou','Alger','Djelfa','Jijel','Sétif','Saïda','Skikda','Sidi Bel Abbès','Annaba','Guelma','Constantine','Médéa','Mostaganem','M’Sila','Mascara','Ouargla','Oran','El Bayadh','Illizi','Bordj Bou Arréridj','Boumerdès','El Tarf','Tindouf','Tissemsilt','El Oued','Khenchela','Souk Ahras','Tipaza','Mila','Aïn Defla','Naama','Aïn Témouchent','Ghardaïa','Relizane','Timimoun','Bordj Badji Mokhtar','Ouled Djellal','Béni Abbès','In Salah','In Guezzam','Touggourt','Djanet','El M’Ghair','El Meniaa'].map((item) => <option key={item} value={item} />)}
+                      </datalist>
+                    </label>
+                  </div>
+                  <button className="btn btn-sm" type="submit" disabled={authLoading}>Enregistrer le profil</button>
+                </form>
+              )}
+              {authSuccess && <p className="notice success" role="status">{authSuccess}</p>}
               <p className="notice sync-detail" role="status">État de synchronisation : {status}{syncError ? ` · ${syncError}` : ''}</p>
               {pendingSync !== null && pendingSync > 0 && (
                 <p className="notice" role="status">
@@ -236,28 +258,10 @@ export function SettingsPage() {
               )}
               <div className="btn-row">
                 <button className="btn" type="button" disabled={busy || status === 'offline'} onClick={() => void runSync()}>{busy ? 'Synchronisation…' : 'Synchroniser maintenant'}</button>
-                <button className="btn ghost" type="button" disabled={busy} onClick={() => void signOut()}>Se déconnecter</button>
               </div>
               {authError && <p className="notice error" role="alert">{authError}</p>}
             </>
           )}
-        </section>
-
-        <section className="panel settings-section">
-          <p className="eyebrow">Bibliothèque personnelle</p>
-          <h2>Cours importés</h2>
-          <p className="muted">Importez un cours au format JSON de l’application. Il sera enregistré localement puis synchronisé de façon sécurisée.</p>
-          <label>
-            <span className="field-label">Fichier JSON du cours</span>
-            <input type="file" accept=".json,application/json" onChange={(event) => void importLecture(event.target.files?.[0])} />
-          </label>
-          {importedLectures.map((lecture) => (
-            <div className="card" key={lecture.id}>
-              <div className="question-meta"><strong>{lecture.name}</strong><span className="pill">Custom</span></div>
-              <p className="muted">{lecture.content.cards.length} cartes · {lecture.content.quiz.length} quiz · {lecture.content.vf.length} vrai / faux</p>
-              <button className="btn ghost btn-sm" type="button" onClick={() => void deleteLecture(lecture)}>Supprimer ce cours</button>
-            </div>
-          ))}
         </section>
 
         <section className="panel settings-section">

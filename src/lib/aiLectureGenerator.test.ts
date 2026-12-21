@@ -1,11 +1,18 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   extractJsonFromAiResponse,
+  generateLectureWithGroq,
   sanitizeLecturePayload,
   fitGroqRequest,
   GROQ_ON_DEMAND_TPM,
   MEDICAL_AI_PROMPT_TEMPLATE,
+  splitSource,
 } from './aiLectureGenerator';
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 describe('aiLectureGenerator', () => {
   describe('extractJsonFromAiResponse', () => {
@@ -101,6 +108,25 @@ describe('aiLectureGenerator', () => {
       expect(lecture.cards.length).toBeGreaterThan(0);
       expect(lecture.quiz[0].cards.length).toBeGreaterThan(0);
     });
+
+    it('keeps pediatric generation focused on keys and cards instead of generated questions', () => {
+      const lecture = sanitizeLecturePayload({
+        keys: ['Repère clinique'],
+        cards: [{ id: 'c1', q: 'Repère ?', a: 'Réponse issue du cours.' }],
+        quiz: [{ id: 'q1', q: 'Question inventée', opts: [{ t: 'A', ok: true }, { t: 'B', ok: false }] }],
+        vf: [{ id: 'vf1', s: 'Affirmation inventée', a: true, w: 'Explication' }],
+      }, {
+        id: 'pediatrie_test',
+        name: 'Cours de pédiatrie',
+        text: 'Contenu source',
+        usePediatrieQcmBank: true,
+      });
+
+      expect(lecture.keys).toEqual(['Repère clinique']);
+      expect(lecture.cards).toHaveLength(1);
+      expect(lecture.quiz).toEqual([]);
+      expect(lecture.vf).toEqual([]);
+    });
   });
 
   describe('fitGroqRequest', () => {
@@ -122,6 +148,102 @@ describe('aiLectureGenerator', () => {
       expect(plan.truncated).toBe(true);
       expect(plan.estimatedInputTokens + plan.maxTokens).toBeLessThanOrEqual(GROQ_ON_DEMAND_TPM - 500);
       expect(plan.source.length).toBeLessThan(source.length);
+    });
+
+    describe('splitSource', () => {
+      it('processes the entire source across as many chunks as needed', () => {
+        const source = Array.from({ length: 19 }, (_, index) => `Source paragraph ${index + 1}.`).join('\n');
+        const chunks = splitSource(source, 30);
+
+        expect(chunks.length).toBeGreaterThan(3);
+        expect(chunks.join('')).toBe(source);
+        expect(chunks.every((chunk) => chunk.length <= 30)).toBe(true);
+      });
+
+      it('handles a single long line without dropping any characters', () => {
+        const source = 'fact '.repeat(40);
+        const chunks = splitSource(source, 25);
+
+        expect(chunks.join('')).toBe(source);
+      });
+    });
+
+    it('waits 61 seconds between Groq requests and splits a truncated passage without dropping it', async () => {
+      vi.useFakeTimers();
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({
+          choices: [{ finish_reason: 'length', message: { content: '{}' } }],
+        }), { status: 200 }))
+        .mockImplementation(async () => new Response(JSON.stringify({
+          choices: [{
+            finish_reason: 'stop',
+            message: { content: JSON.stringify({ cards: [{ id: 'c1', q: 'Notion ?', a: 'Réponse' }] }) },
+          }],
+        }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const generation = generateLectureWithGroq({
+        id: 'test_groq',
+        name: 'Cours test',
+        text: 'Notion clinique. '.repeat(8),
+      }, { apiKey: 'test-key' });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(60_999);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(61_000);
+
+      const result = await generation;
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(result.lecture.cards).toHaveLength(2);
+      const retriedSource = fetchMock.mock.calls.slice(1).map(([, request]) => {
+        const prompt = JSON.parse(request.body).messages[1].content;
+        const sourceStart = prompt.indexOf('<texte_source>\n') + '<texte_source>\n'.length;
+        const sourceEnd = prompt.indexOf('\n</texte_source>', sourceStart);
+        return prompt.slice(sourceStart, sourceEnd);
+      }).join('');
+      expect(retriedSource).toBe('Notion clinique. '.repeat(8));
+      expect(result.warnings).toContain(
+        'Un passage trop dense a été subdivisé pour éviter de perdre des notions dans une réponse tronquée.',
+      );
+    });
+
+    it('keeps retrying Groq rate limits after the 61-second wait until generation succeeds', async () => {
+      vi.useFakeTimers();
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'rate limit' } }), { status: 429 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'rate limit' } }), { status: 429 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'rate limit' } }), { status: 429 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+            keys: ['Idée couverte'],
+            cards: [{ id: 'c1', q: 'Quel point ?', a: 'Le point extrait du cours.' }],
+          }) } }],
+        }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const progress: string[] = [];
+      const generation = generateLectureWithGroq({
+        id: 'test_retry',
+        name: 'Cours test',
+        text: 'Source médicale courte.',
+      }, { apiKey: 'test-key', onProgress: (message) => progress.push(message) });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(61_000);
+      const result = await generation;
+
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      expect(result.lecture.cards[0].a).toBe('Le point extrait du cours.');
+      expect(progress.filter((message) => message.includes('reprendra automatiquement'))).toHaveLength(3);
     });
   });
 });

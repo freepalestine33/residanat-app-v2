@@ -81,7 +81,7 @@ export const HomePage: React.FC = () => {
             </Link>
           </div>
           <p className="section-description" role={loading ? 'status' : undefined}>
-            {loading ? 'Chargement des cours…' : `${lectures.length} cours disponibles · flashcards, quiz et vrai / faux`}
+            {loading ? 'Chargement des cours…' : `${lectures.length} cours disponibles · cartes et QCM`}
           </p>
           {error && <p className="notice error" role="alert">Impossible de charger les cours : {error}</p>}
           {!loading && !error && lectures.length === 0 && (
@@ -101,13 +101,11 @@ export const HomePage: React.FC = () => {
                 </Link>
                 <p className="course-counts">
                   <span>{lecture.cards} cartes</span><span aria-hidden="true">·</span>
-                  <span>{lecture.quiz} quiz</span><span aria-hidden="true">·</span>
-                  <span>{lecture.vf} vrai / faux</span>
+                  <span>{lecture.quiz} QCM</span><span aria-hidden="true">·</span>
                 </p>
                 <div className="course-actions">
                   <Link to={`/lecture/${lecture.id}?tab=cards`}>Flashcards</Link>
-                  <Link to={`/lecture/${lecture.id}?tab=quiz`}>Quiz</Link>
-                  <Link to={`/lecture/${lecture.id}?tab=vf`}>Vrai / faux</Link>
+                  <Link to={`/lecture/${lecture.id}?tab=quiz`}>QCM</Link>
                 </div>
               </article>
             ))}

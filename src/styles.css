@@ -3729,8 +3729,10 @@ textarea::placeholder {
   border: 1px solid var(--border);
   border-radius: 10px;
   cursor: pointer;
-  transition: border-color 150ms ease, background 150ms ease, color 150ms ease;
+  transition: border-color 150ms ease, background 150ms ease, color 150ms ease, filter 150ms ease, opacity 150ms ease;
 }
+
+
 
 .module-section-button:hover,
 .module-section-button:focus-visible {
@@ -3976,6 +3978,30 @@ textarea::placeholder {
 
 .card-web-search-button:focus-visible {
   outline: 3px solid color-mix(in srgb, var(--accent) 35%, transparent);
+  outline-offset: 2px;
+}
+
+.card-highlight-link {
+  color: inherit;
+  background: #fff09a;
+  border-radius: 0.18em;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-decoration-color: color-mix(in srgb, var(--accent) 70%, transparent);
+  text-underline-offset: 0.15em;
+}
+
+:root[data-theme="dark"] .card-highlight-link {
+  color: #242016;
+}
+
+.card-highlight-link:hover,
+.card-highlight-link:focus-visible {
+  background: #ffe36b;
+}
+
+.card-highlight-link:focus-visible {
+  outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
@@ -5606,6 +5632,107 @@ select:focus {
 
 .settings-wrap .appearance-panel {
   border-left: 3px solid var(--accent);
+}
+
+.student-profile-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.student-profile-form select {
+  width: 100%;
+  min-height: 42px;
+  padding: 0.65rem 0.75rem;
+}
+
+.student-profile-card {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  margin: 0.9rem 0 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background:
+    linear-gradient(135deg, color-mix(in srgb, var(--accent) 9%, var(--card)), var(--card));
+}
+
+.student-profile-avatar {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  place-items: center;
+  color: white;
+  border-radius: 50%;
+  background: var(--accent);
+  font-size: 1.25rem;
+  font-weight: 800;
+  box-shadow: 0 8px 22px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.student-profile-main {
+  min-width: 0;
+}
+
+.student-profile-main .eyebrow {
+  margin-bottom: 0.15rem;
+}
+
+.student-profile-main h3 {
+  margin: 0 0 0.45rem;
+  overflow-wrap: anywhere;
+}
+
+.student-profile-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.65rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.student-profile-details span {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.student-profile-details span:not(:last-child)::after {
+  margin-left: 0.65rem;
+  content: "•";
+  color: var(--border-strong);
+}
+
+.student-profile-edit {
+  align-self: start;
+}
+
+.student-profile-form {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+}
+
+.student-profile-form > .btn {
+  justify-self: start;
+}
+
+@media (max-width: 640px) {
+  .student-profile-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .student-profile-card {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .student-profile-edit {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
 }
 
 .progress-wrap {

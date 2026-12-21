@@ -21,22 +21,17 @@ function result(
 }
 
 describe('lectureCompletionPercent', () => {
-  it('reaches 100% after every card, quiz and true/false question is completed', () => {
-    const results = [
-      ...Array.from({ length: lecture.quiz }, (_, index) => result(`q-${index}`, 'quiz', true)),
-      ...Array.from({ length: lecture.vf }, (_, index) => result(`vf-${index}`, 'vf', true)),
-    ];
-
-    expect(lectureCompletionPercent(lecture, lecture.cards, results)).toBe(100);
+  it('reaches 100% after every card is reviewed', () => {
+    expect(lectureCompletionPercent(lecture, lecture.cards, [])).toBe(100);
   });
 
-  it('combines completed cards, quiz and true/false items in one percentage', () => {
+  it('uses only reviewed cards for lecture completion', () => {
     const results = [
       result('q-1', 'quiz', true),
       result('vf-1', 'vf', true),
       result('vf-2', 'vf', false),
     ];
-    expect(lectureCompletionPercent(lecture, 5, results)).toBe(35);
+    expect(lectureCompletionPercent(lecture, 5, results)).toBe(50);
   });
 
   describe('isCustomModuleComplete', () => {
@@ -47,34 +42,34 @@ describe('lectureCompletionPercent', () => {
     });
   });
 
-  it('does not count an incorrect answer as completed', () => {
+  it('does not count incorrect quiz answers toward card completion', () => {
     expect(lectureCompletionPercent(lecture, 0, [result('q-1', 'quiz')])).toBe(0);
   });
 
-  it('counts a question once if it was ever correct, even if a later attempt was incorrect', () => {
+  it('does not use quiz or true/false results for card completion', () => {
     const results = [
       result('q-1', 'quiz', true),
       { ...result('q-1', 'quiz', false), id: 'retry-q-1', updatedAt: 2 },
       result('q-1', 'quiz', true),
     ];
-    expect(lectureCompletionPercent(lecture, 0, results)).toBe(5);
+    expect(lectureCompletionPercent(lecture, 0, results)).toBe(0);
   });
 
-  it('supports legacy correct scores and counts the same id once per kind', () => {
+  it('ignores legacy quiz and true/false scores', () => {
     const results = [
       { ...result('shared', 'quiz'), score: 1, details: { kind: 'quiz', answer: [] } },
       { ...result('shared', 'quiz', true), id: 'another-correct-attempt' },
       result('shared', 'vf', true),
     ];
-    expect(lectureCompletionPercent(lecture, 0, results)).toBe(10);
+    expect(lectureCompletionPercent(lecture, 0, results)).toBe(0);
   });
 
-  it('does not reach 100% until every required item is complete', () => {
+  it('does not reach 100% until every card is reviewed', () => {
     const results = [
       ...Array.from({ length: lecture.quiz }, (_, index) => result(`q-${index}`, 'quiz', true)),
       ...Array.from({ length: lecture.vf - 1 }, (_, index) => result(`vf-${index}`, 'vf', true)),
     ];
-    expect(lectureCompletionPercent(lecture, lecture.cards, results)).toBe(95);
+    expect(lectureCompletionPercent(lecture, lecture.cards - 1, results)).toBe(90);
   });
 
   it('never rounds an incomplete lecture up to 100%', () => {
@@ -86,9 +81,9 @@ describe('lectureCompletionPercent', () => {
     expect(lectureCompletionPercent(noVfLecture, 2, [result('q-1', 'quiz', true)])).toBe(100);
   });
 
-  it('ignores other lectures and caps counts to the current course content', () => {
+  it('ignores quiz results from other lectures', () => {
     const results = [result('q-1', 'quiz', true, 'another-course')];
-    expect(lectureCompletionPercent(lecture, 100, results)).toBe(50);
+    expect(lectureCompletionPercent(lecture, lecture.cards, results)).toBe(100);
   });
 
   it('returns zero for a course with no activities', () => {

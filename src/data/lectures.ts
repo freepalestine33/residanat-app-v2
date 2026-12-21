@@ -17,6 +17,7 @@ export async function loadLectureIndex(): Promise<LectureMeta[]> {
       progId: content.progId ?? null,
       otrNumber: content.otrNumber,
       moduleId: content.moduleId ?? null,
+      subfolder: content.subfolder ?? null,
       name: content.name,
       cards: content.cards.length,
       quiz: content.quiz.length,

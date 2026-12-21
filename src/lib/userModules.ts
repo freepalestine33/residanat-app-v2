@@ -18,8 +18,14 @@ export function validateModuleName(name: string, existingNames: string[]) {
   return trimmed;
 }
 
-export function assignLectureToModule(lecture: Lecture, moduleId: string | null): Lecture {
-  return { ...lecture, moduleId };
+export function assignLectureToModule(lecture: Lecture, moduleId: string | null, subfolder?: string | null): Lecture {
+  const { subfolder: currentSubfolder, ...rest } = lecture;
+  const nextSubfolder = subfolder === undefined ? currentSubfolder : subfolder;
+  return {
+    ...rest,
+    moduleId,
+    ...(moduleId && nextSubfolder ? { subfolder: nextSubfolder } : {}),
+  };
 }
 
 export async function createUserModule(name: string): Promise<UserModule> {
@@ -50,13 +56,13 @@ export async function createUserModule(name: string): Promise<UserModule> {
   return module;
 }
 
-export async function moveUserLecture(lectureId: string, moduleId: string | null) {
+export async function moveUserLecture(lectureId: string, moduleId: string | null, subfolder?: string | null) {
   await db.transaction('rw', db.userLectures, db.modules, db.syncQueue, async () => {
     const lecture = await db.userLectures.get(lectureId);
     if (!lecture) throw new Error('Ce cours personnel est introuvable.');
     if (moduleId && !(await db.modules.get(moduleId))) throw new Error('Ce module est introuvable.');
     const updatedAt = Math.max(Date.now(), lecture.updatedAt + 1);
-    const content = assignLectureToModule(lecture.content, moduleId);
+    const content = assignLectureToModule(lecture.content, moduleId, subfolder);
     const updated = { ...lecture, content, updatedAt };
     await db.userLectures.put(updated);
     await db.syncQueue.put({

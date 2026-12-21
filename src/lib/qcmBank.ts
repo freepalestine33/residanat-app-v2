@@ -41,69 +41,104 @@ async function qcmFetch(path: string): Promise<unknown> {
   return response.json();
 }
 
+async function qcmFetchAll(params: URLSearchParams): Promise<QcmBankEntry[]> {
+  const pageSize = 500;
+  const rows: QcmBankEntry[] = [];
+  for (let offset = 0; ; offset += pageSize) {
+    const pageParams = new URLSearchParams(params);
+    pageParams.set('limit', String(pageSize));
+    pageParams.set('offset', String(offset));
+    const data = await qcmFetch(pageParams.toString());
+    if (!Array.isArray(data)) throw new Error('La banque QCM a renvoyé un format inattendu.');
+    rows.push(...data as QcmBankEntry[]);
+    if (data.length < pageSize) return rows;
+  }
+}
+
 /** Questions complètes d'un sujet OTR (pour guider la génération IA). */
 export async function fetchQcmByOtr(otrNumber: number, limit = 60): Promise<QcmBankEntry[]> {
   const params = new URLSearchParams({
     select: FULL_SELECT,
     otr_number: `eq.${otrNumber}`,
     corrected: 'eq.true',
-    order: 'star.desc,bank_id.asc',
+    order: 'star.desc,bank_id.asc,id.asc',
     limit: String(limit),
   });
   const data = await qcmFetch(params.toString());
   return Array.isArray(data) ? (data as QcmBankEntry[]) : [];
 }
 
-const EXAM_CONTEXT_CACHE = new Map<string, Promise<string>>();
-const MAX_EXAM_QUESTIONS = 12;
-
 function formatExamQuestion(q: QcmBankEntry): string {
-  const correct = q.options.filter((o) => o.c).map((o) => o.l).join(', ');
-  const stem = q.stem.replace(/\s+/g, ' ').trim();
-  return `- ${stem}\n  Réponses exactes : ${correct}${q.justification ? ` — ${q.justification.replace(/\s+/g, ' ').trim()}` : ''}`;
+  if (!Array.isArray(q.options) || !q.options.length) {
+    throw new Error(`Le QCM #${q.bank_id} n’a pas de propositions exploitables.`);
+  }
+  const options = q.options
+    .map((option) => `  ${option.l}. ${option.t} [${option.c ? 'vraie' : 'fausse'}]`)
+    .join('\n');
+  const sources = Array.isArray(q.sources) ? q.sources : [];
+  const details = [
+    `QCM #${q.bank_id} — ${q.module}${q.chapter ? ` / ${q.chapter}` : ''}`,
+    q.context ? `Contexte : ${q.context}` : '',
+    `Énoncé : ${q.stem}`,
+    options,
+    q.justification ? `Correction : ${q.justification}` : '',
+    sources.length ? `Sources : ${sources.join(', ')}` : '',
+  ].filter(Boolean);
+  return details.join('\n');
 }
 
 /**
- * Construit le bloc « questions d'annales » injecté dans le prompt de génération.
- * Retourne '' si la banque est indisponible ou sans sujet correspondant.
+ * Returns all corrected QCM matching this course so generation can process them
+ * in the same rate-limited batches as the professor's source material.
  */
-export function fetchQcmExamContext(input: { otrNumber?: number; name?: string }): Promise<string> {
-  const key = input.otrNumber ? `otr:${input.otrNumber}` : `name:${(input.name ?? '').toLowerCase()}`;
-  let promise = EXAM_CONTEXT_CACHE.get(key);
-  if (!promise) {
-    promise = buildExamContext(input).catch(() => '');
-    EXAM_CONTEXT_CACHE.set(key, promise);
-  }
-  return promise;
+export interface QcmExamContext {
+  text: string;
+  fullText: string;
+  count: number;
+  configured: boolean;
 }
 
-async function buildExamContext(input: { otrNumber?: number; name?: string }): Promise<string> {
-  if (!supabaseRestUrl()) return '';
+export async function fetchQcmExamContext(input: { otrNumber?: number; name?: string; topic?: string }): Promise<QcmExamContext> {
+  if (!supabaseRestUrl()) return { text: '', fullText: '', count: 0, configured: false };
   let rows: QcmBankEntry[] = [];
   if (input.otrNumber) {
-    rows = await fetchQcmByOtr(input.otrNumber, MAX_EXAM_QUESTIONS);
-  } else if (input.name) {
-    // Recherche par mots-clés du titre dans les intitulés de chapitres.
-    const tokens = input.name.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').split(/[^a-zà-ÿ0-9]+/i).filter((t) => t.length > 3);
-    if (tokens.length) {
+    const params = new URLSearchParams({
+      select: FULL_SELECT,
+      otr_number: `eq.${input.otrNumber}`,
+      corrected: 'eq.true',
+      order: 'star.desc,bank_id.asc',
+    });
+    rows = await qcmFetchAll(params);
+  } else if (input.name || input.topic) {
+    const tokens = `${input.topic ?? ''} ${input.name ?? ''}`
+      .toLowerCase()
+      .split(/[^a-z0-9À-ÿ]+/i)
+      .filter((token) => token.length > 3);
+    const uniqueTokens = [...new Set(tokens.flatMap((token) => [
+      token,
+      token.normalize('NFKD').replace(/[\u0300-\u036f]/g, ''),
+    ]))].slice(0, 10);
+    if (uniqueTokens.length) {
       const params = new URLSearchParams({
         select: FULL_SELECT,
         corrected: 'eq.true',
-        order: 'star.desc,bank_id.asc',
-        limit: String(MAX_EXAM_QUESTIONS),
+        order: 'star.desc,bank_id.asc,id.asc',
       });
-      params.set('or', `(${tokens.slice(0, 3).map((t) => `chapter.ilike.*${t}*`).join(',')})`);
-      const data = await qcmFetch(params.toString());
-      rows = Array.isArray(data) ? (data as QcmBankEntry[]) : [];
+      params.set('or', `(${uniqueTokens.map((token) => `chapter.ilike.*${token}*`).join(',')})`);
+      rows = await qcmFetchAll(params);
     }
   }
-  if (!rows.length) return '';
-  const lines = rows.map(formatExamQuestion);
-  return [
-    '<questions_annales>',
-    `Questions réelles de la banque QCM OTR sur ce sujet (${rows.length} extraites). Elles indiquent les thèmes et formulations qui tombent réellement au concours :`,
-    ...lines,
-    'Utilise-les comme référence de priorité : les notions qu\'elles couvrent sont les plus examinées. Reste fidèle au texte source fourni ; ne reprends une question d\'annale dans le quiz que si le cours fourni en confirme les notions.',
-    '</questions_annales>',
-  ].join('\n');
+  if (!rows.length) return { text: '', fullText: '', count: 0, configured: true };
+  const formatContext = (questions: QcmBankEntry[]) => [
+    '<banque_qcm>',
+    `Questions corrigées correspondantes (${questions.length}). Traite chaque énoncé, proposition vraie ou fausse et correction comme une source à couvrir.`,
+    ...questions.map(formatExamQuestion),
+    '</banque_qcm>',
+  ].join('\n\n');
+  return {
+    text: formatContext(rows.slice(0, 12)),
+    fullText: formatContext(rows),
+    count: rows.length,
+    configured: true,
+  };
 }

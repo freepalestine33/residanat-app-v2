@@ -1,16 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, BookOpenText, Check, CheckCircle2, Clipboard, Layers3, ListChecks, RotateCcw, StickyNote } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpenText, Check, Clipboard, Layers3, ListChecks, RotateCcw, StickyNote } from 'lucide-react';
 import { Header } from '../components/layout/Header';
 import { TabBar } from '../components/layout/TabBar';
 import { coreTabs } from '../components/layout/tabs';
 import { loadLectureById, loadLecturePdf } from '../data/lectures';
+import { getPediatrieQcmHref } from '../data/pediatrieQcm';
+import { PEDIATRIE_MODULE_ID } from '../data/pediatrieTracker';
 import { LectureNotFoundError } from '../lib/content';
 import { isCorrectSelection } from '../lib/answers';
 import { loadLectureAnswers, restartLectureAnswers, saveQuizResult } from '../lib/quizHistory';
 import { filterQuizQuestions, summarizeQuiz } from '../lib/quizSummary';
 import { Rating, review } from '../lib/srs';
 import { CardWebSearchButton } from '../components/ui/CardWebSearchButton';
+import { CardHighlightButton, CardHighlightText } from '../components/ui/CardHighlight';
 import { CardNoteControl } from '../components/ui/CardNoteControl';
 import { CardSpeakButton } from '../components/ui/CardSpeakButton';
 import { CardAddControl } from '../components/ui/CardAddControl';
@@ -37,12 +40,11 @@ function persistLectureSection(lectureId: string, section: Section) {
   void saveLectureSection(lectureId, section).catch((reason: unknown) => console.error('Could not save the lecture section.', reason));
 }
 
-type Section = 'overview' | 'cards' | 'quiz' | 'vf' | 'notes';
+type Section = 'overview' | 'cards' | 'quiz' | 'notes';
 const sections: Array<{ id: Section; label: string; icon: typeof BookOpenText; count?: (lecture: Lecture) => number }> = [
   { id: 'overview', label: 'Résumé', icon: BookOpenText },
   { id: 'cards', label: 'Cartes', icon: Layers3, count: (lecture) => lecture.cards.length },
-  { id: 'quiz', label: 'Quiz', icon: ListChecks, count: (lecture) => lecture.quiz.length },
-  { id: 'vf', label: 'Vrai / faux', icon: CheckCircle2, count: (lecture) => lecture.vf.length },
+  { id: 'quiz', label: 'QCM', icon: ListChecks, count: (lecture) => lecture.quiz.length },
   { id: 'notes', label: 'Notes', icon: StickyNote },
 ];
 
@@ -75,8 +77,6 @@ export default function LecturePage() {
   const [sourceCardId, setSourceCardId] = useState<string | null>(null);
   const [copiedCardId, setCopiedCardId] = useState<string | null>(null);
   const [copyError, setCopyError] = useState('');
-  const [vfAnswers, setVfAnswers] = useState<Record<string, boolean>>({});
-  const [vfResults, setVfResults] = useState<Record<string, boolean>>({});
   const [resultError, setResultError] = useState('');
   const [restartError, setRestartError] = useState('');
   const [restartNotice, setRestartNotice] = useState('');
@@ -139,8 +139,6 @@ export default function LecturePage() {
     setSourceCardId(null);
     setCopiedCardId(null);
     setCopyError('');
-    setVfAnswers({});
-    setVfResults({});
     setResultError('');
     setRestartError('');
     setRestartNotice('');
@@ -152,14 +150,12 @@ export default function LecturePage() {
         setNotFound(reason instanceof LectureNotFoundError);
         setError(reason instanceof Error ? reason.message : String(reason));
       });
-    // Restore the quiz and vrai/faux answers already validated for this lecture.
+    // Restore the quiz answers already validated for this lecture.
     loadLectureAnswers(id)
       .then((saved) => {
         if (!active) return;
         setSelections(saved.selections);
         setQuizResults(saved.quizResults);
-        setVfAnswers(saved.vfAnswers);
-        setVfResults(saved.vfResults);
       })
       .catch((reason: unknown) => {
         if (active) console.error('Could not restore the saved quiz answers.', reason);
@@ -312,22 +308,10 @@ export default function LecturePage() {
     }
   };
 
-  const verifyVf = async (questionId: string, answer: boolean, correctAnswer: boolean) => {
-    if (!lecture) return;
-    try {
-      const correct = answer === correctAnswer;
-      await saveQuizResult(lecture.id, questionId, 'vf', correct, [String(answer)]);
-      setVfResults((state) => ({ ...state, [questionId]: correct }));
-      setResultError('');
-    } catch (reason) {
-      setResultError(reason instanceof Error ? reason.message : String(reason));
-    }
-  };
-
   const restartAnswers = async () => {
     if (!lecture || restartingAnswers) return;
     const confirmed = window.confirm(
-      'Recommencer le quiz et les vrai/faux de ce cours ? Toutes les réponses enregistrées et les révisions programmées pour ces questions seront supprimées. Les cartes, leur progression, les notes et le contenu du cours seront conservés.',
+      'Recommencer les QCM de ce cours ? Toutes les réponses enregistrées et les révisions programmées pour ces questions seront supprimées. Les cartes, leur progression, les notes et le contenu du cours seront conservés.',
     );
     if (!confirmed) return;
 
@@ -342,9 +326,7 @@ export default function LecturePage() {
       setQuizSummaryOpen(false);
       setQuizIncorrectOnly(false);
       setRetryingQuizIds({});
-      setVfAnswers({});
-      setVfResults({});
-      setRestartNotice('Les réponses du quiz et du Vrai/Faux ont été réinitialisées.');
+      setRestartNotice('Les réponses des QCM ont été réinitialisées.');
     } catch (reason) {
       setRestartError(reason instanceof Error ? reason.message : String(reason));
     } finally {
@@ -421,8 +403,10 @@ export default function LecturePage() {
         <section className="panel">
           <p className="eyebrow">Cours interactif · {lecture.id}</p>
           <h2>{lecture.name}</h2>
-          <p className="muted">{lecture.cards.length} cartes · {lecture.quiz.length} quiz · {lecture.vf.length} vrai/faux</p>
-          {(lecture.quiz.length > 0 || lecture.vf.length > 0) && (
+          <p className="muted">
+            {lecture.cards.length} cartes · {lecture.moduleId === PEDIATRIE_MODULE_ID ? 'Banque QCM pédiatrique' : `${lecture.quiz.length} QCM`}
+          </p>
+          {lecture.quiz.length > 0 && lecture.moduleId !== PEDIATRIE_MODULE_ID && (
             <button
               type="button"
               className="btn ghost btn-sm"
@@ -431,7 +415,7 @@ export default function LecturePage() {
               onClick={() => void restartAnswers()}
             >
               <RotateCcw size={15} aria-hidden="true" />
-              {restartingAnswers ? 'Réinitialisation…' : 'Recommencer quiz et Vrai/Faux'}
+              {restartingAnswers ? 'Réinitialisation…' : 'Recommencer les QCM'}
             </button>
           )}
           {uploadedPdf && <>
@@ -447,7 +431,9 @@ export default function LecturePage() {
             <button key={item.id} type="button" role="tab" aria-selected={section === item.id} className={section === item.id ? 'section-tab active' : 'section-tab'} onClick={() => selectSection(item.id)}>
               <Icon className="section-tab-icon" size={17} strokeWidth={1.9} aria-hidden="true" />
               <span className="section-tab-label">{item.label}</span>
-              {(item.count || item.id === 'notes') && <span className="section-tab-count">{item.count ? item.count(lecture) : lectureNotes.length}</span>}
+              {(item.count || item.id === 'notes') && !(item.id === 'quiz' && lecture.moduleId === PEDIATRIE_MODULE_ID) && (
+                <span className="section-tab-count">{item.count ? item.count(lecture) : lectureNotes.length}</span>
+              )}
             </button>
           ))}
         </div>
@@ -475,7 +461,7 @@ export default function LecturePage() {
             {lecture.cards.length > 0 && <div className="cards-study-main">
                 {(() => {
                   const card = lecture.cards[activeCardIndex];
-                  return <article key={card.id} id="lecture-source-card" className="card lecture-flashcard">
+                  return <article key={card.id} id="lecture-source-card" className="card lecture-flashcard" data-card-key={`${lecture.id}.${card.id}`}>
                     <div className="lecture-flashcard-topline">
                       <div className="lecture-flashcard-meta">
                         <p className="pill">{card.type === 'contrast' ? 'Contraste' : 'Carte'}{card.freq ? ' - ' + card.freq + ' examens' : ''}</p>
@@ -497,26 +483,27 @@ export default function LecturePage() {
                           {copiedCardId === card.id ? <Check size={17} aria-hidden="true" /> : <Clipboard size={17} aria-hidden="true" />}
                         </button>
                         <CardWebSearchButton lectureName={lecture.name} question={card.q} answer={card.a} />
+                        <CardHighlightButton lectureId={lecture.id} cardId={card.id} />
                         <CardNoteControl relation={'card:' + lecture.id + '.' + card.id} label={'Carte ' + card.id} question={card.q} answer={card.a} />
                         <CardSpeakButton question={card.q} answer={card.a} />
                         <CardEditControl lectureId={lecture.id} card={card} label={lecture.name} />
                         <CardAddControl lectureId={lecture.id} label={lecture.name} />
                       </div>
                     </div>
-                    <h3 className="question-text">{card.q}</h3>
-                    {card.src && <p className="muted">Source : {card.src}</p>}
+                    <h3 className="question-text"><CardHighlightText lectureName={lecture.name} lectureId={lecture.id} cardId={card.id} text={card.q} /></h3>
+                    {card.src && <p className="muted">Source : <CardHighlightText lectureName={lecture.name} lectureId={lecture.id} cardId={card.id} text={card.src} /></p>}
                     {!revealed[card.id] ? (
                       <button className="btn ghost" type="button" onClick={() => setRevealed((state) => ({ ...state, [card.id]: true }))}>Afficher la réponse</button>
                     ) : (
                       <div className="answer-block">
-                        <p>{card.a}</p>
+                        <p><CardHighlightText lectureName={lecture.name} lectureId={lecture.id} cardId={card.id} text={card.a} /></p>
                         {reviewed[card.id] ? <p className="notice success" role="status">Réponse planifiée dans vos révisions.</p> : (
                           <div className="rating-row" aria-label="Évaluer cette carte">
                             {([
-                              ['Encore', Rating.Again],
-                              ['Difficile', Rating.Hard],
-                              ['Bien', Rating.Good],
-                              ['Facile', Rating.Easy],
+                              ['Encore', Rating.Again, 'again'],
+                              ['Difficile', Rating.Hard, 'hard'],
+                              ['Bien', Rating.Good, 'good'],
+                              ['Facile', Rating.Easy, 'easy'],
                             ] as const).map(([label, rating]) => <button key={label} type="button" className={'btn rating-' + label.toLowerCase()} onClick={() => void rateCard(card.id, rating)}>{label}</button>)}
                           </div>
                         )}
@@ -533,10 +520,19 @@ export default function LecturePage() {
           </section>
         )}
 
-        {section === 'quiz' && (
-          <section aria-label="Quiz du cours">
+        {section === 'quiz' && lecture.moduleId === PEDIATRIE_MODULE_ID && (
+          <section className="panel" aria-label="Banque QCM de pédiatrie">
+            <p className="eyebrow">Questions d’annales</p>
+            <h2>QCM de pédiatrie</h2>
+            <p className="muted">Entraînez-vous sur les questions réelles, classées par module, cours et ressource. Aucun QCM ni vrai/faux généré n’est utilisé ici.</p>
+            <Link className="btn" to={getPediatrieQcmHref(lecture.subfolder, lecture.name)}>Ouvrir les QCM de {lecture.name}</Link>
+          </section>
+        )}
+
+        {section === 'quiz' && lecture.moduleId !== PEDIATRIE_MODULE_ID && (
+          <section aria-label="QCM du cours">
             <p className="muted section-intro">Sélectionnez toutes les propositions correctes, puis vérifiez votre réponse.</p>
-            {lecture.quiz.length === 0 && <p className="panel muted">Aucun quiz disponible.</p>}
+            {lecture.quiz.length === 0 && <p className="panel muted">Aucun QCM disponible.</p>}
             {lecture.quiz.map((question, index) => {
               const selected = selections[question.id] ?? [];
               const result = quizResults[question.id];
@@ -579,7 +575,7 @@ export default function LecturePage() {
                   aria-controls={`quiz-summary-${lecture.id}`}
                   onClick={() => setQuizSummaryOpen((open) => !open)}
                 >
-                  {quizSummaryOpen ? 'Masquer le bilan du quiz' : 'Voir le bilan et les explications'}
+                  {quizSummaryOpen ? 'Masquer le bilan des QCM' : 'Voir le bilan et les explications'}
                 </button>
               </div>
             )}
@@ -587,11 +583,11 @@ export default function LecturePage() {
               <section className="panel quiz-summary" id={`quiz-summary-${lecture.id}`} aria-labelledby={`quiz-summary-title-${lecture.id}`}>
                 <div className="section-heading">
                   <div>
-                    <p className="eyebrow">Quiz terminé</p>
+                    <p className="eyebrow">QCM terminés</p>
                     <h2 id={`quiz-summary-title-${lecture.id}`}>Votre bilan</h2>
                   </div>
                 </div>
-                <div className="quiz-summary-stats" aria-label="Statistiques du quiz">
+                <div className="quiz-summary-stats" aria-label="Statistiques des QCM">
                   <article className="quiz-summary-stat">
                     <strong>{quizSummary.correct}<span> / {quizSummary.total}</span></strong>
                     <small>Bonnes réponses</small>
@@ -695,36 +691,6 @@ export default function LecturePage() {
           </section>
         )}
 
-        {section === 'vf' && (
-          <section aria-label="Vrai ou faux">
-            <p className="muted section-intro">Évaluez chaque affirmation. La correction apparaît après validation.</p>
-            {lecture.vf.length === 0 && <p className="panel muted">Aucune affirmation disponible.</p>}
-            {lecture.vf.map((question, index) => {
-              const answer = vfAnswers[question.id];
-              const result = vfResults[question.id];
-              return (
-                <article key={question.id} id={`focus-${question.id}`} className="card">
-                  <p className="eyebrow">Affirmation {index + 1} / {lecture.vf.length}</p>
-                  <h3 className="question-text">{question.s}</h3>
-                  <CardNoteControl relation={`vf:${lecture.id}.${question.id}`} label={`Affirmation ${index + 1}`} />
-                  {result === undefined ? (
-                    <>
-                      <div className="rating-row">
-                        {[true, false].map((value) => <button key={String(value)} className={answer === value ? 'btn selected-answer' : 'btn ghost'} type="button" aria-pressed={answer === value} onClick={() => setVfAnswers((state) => ({ ...state, [question.id]: value }))}>{value ? 'Vrai' : 'Faux'}</button>)}
-                      </div>
-                      <button className="btn" type="button" disabled={answer === undefined} onClick={() => void verifyVf(question.id, answer, question.a)}>Vérifier</button>
-                    </>
-                  ) : (
-                    <p className={result ? 'notice success' : 'notice error'} role="status">
-                      {result ? 'Exact.' : `Incorrect : la réponse est ${question.a ? 'vrai' : 'faux'}.`} {question.w}
-                    </p>
-                  )}
-                  {question.cards.length > 0 && <p className="muted linked-cards">Cartes liées : {question.cards.join(', ')}</p>}
-                </article>
-              );
-            })}
-          </section>
-        )}
         {section === 'notes' && (
           <section className="panel notes-library" aria-label="Notes de la leçon">
             <div className="notes-library-heading">
@@ -736,12 +702,12 @@ export default function LecturePage() {
             </div>
             {(notesError || legacyNotesError) && <p className="notice error" role="alert">{notesError || legacyNotesError}</p>}
             {notesLoading && <p className="muted" role="status">Chargement des notes…</p>}
-            {!notesLoading && lectureNotes.length === 0 && <p className="muted">Aucune note pour cette leçon. Ajoutez-en une ici ou depuis une carte, une question de quiz ou une affirmation vrai/faux.</p>}
+            {!notesLoading && lectureNotes.length === 0 && <p className="muted">Aucune note pour cette leçon. Ajoutez-en une ici ou depuis une carte, une question de QCM ou une affirmation vrai/faux.</p>}
             {lectureNotes.map(({ key, note, legacy }) => {
               const relationType = note.rel.split(':', 1)[0];
               const relationSubject = note.rel.slice(note.rel.indexOf(':') + 1);
               const itemId = relationSubject.slice(lecture.id.length).replace(/^\./, '');
-              const relationLabel = relationType === 'keys' ? 'Résumé' : relationType === 'card' ? `Carte${itemId ? ` · ${itemId}` : ''}` : relationType === 'quiz' ? `Quiz${itemId ? ` · ${itemId}` : ''}` : relationType === 'vf' ? `Vrai / faux${itemId ? ` · ${itemId}` : ''}` : 'Note';
+              const relationLabel = relationType === 'keys' ? 'Résumé' : relationType === 'card' ? `Carte${itemId ? ` · ${itemId}` : ''}` : relationType === 'quiz' ? `QCM${itemId ? ` · ${itemId}` : ''}` : relationType === 'vf' ? `Vrai / faux${itemId ? ` · ${itemId}` : ''}` : 'Note';
               const safeLink = note.link ? getHttpLink(note.link) : '';
               return (
                 <article key={key} className="card note-card">

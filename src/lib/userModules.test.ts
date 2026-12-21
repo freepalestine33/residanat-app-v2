@@ -45,6 +45,12 @@ describe('lecture module assignment', () => {
       moduleId: null,
     });
   });
+
+  it('assigns a lecture to a module subfolder and clears it when moved without a module', () => {
+    const assigned = assignLectureToModule(lecture, 'pediatrie', 'NÉONATALOGIE');
+    expect(assigned).toMatchObject({ moduleId: 'pediatrie', subfolder: 'NÉONATALOGIE' });
+    expect(assignLectureToModule(assigned, null)).not.toHaveProperty('subfolder');
+  });
 });
 
 describe('generated lecture ids', () => {

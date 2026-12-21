@@ -24,7 +24,7 @@ const NOTES_PAGE_SIZE = 30;
 const KIND_LABELS: Record<string, string> = {
   keys: 'Points clés',
   card: 'Carte',
-  quiz: 'Quiz',
+  quiz: 'QCM',
   vf: 'Vrai / faux',
 };
 
@@ -335,7 +335,7 @@ export function NotesPage() {
               <details className="nc-advanced">
                 <summary>Avancé</summary>
                 <input value={rel} onChange={(event) => setRel(event.target.value)} placeholder="libre, keys:SA, card:SA.c1…" aria-label="Code de liaison" />
-                <span className="muted">Exemples : libre, keys:ID, card:ID.carte, quiz:ID.question, vf:ID.question.</span>
+                <span className="muted">Exemples : libre, keys:ID, card:ID.carte, qcm:ID.question, vf:ID.question.</span>
               </details>
             </div>
 

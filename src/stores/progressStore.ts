@@ -33,6 +33,30 @@ function reviewStreak(rows: Array<{ updated?: number }>, now = Date.now()): numb
   return streak;
 }
 
+/** Derive card counters from active lecture cards only. */
+export function calculateCardStats(
+  rows: Array<{ gid: string; due?: number; updated?: number; state?: unknown }>,
+  validGids: ReadonlyMap<string, string>,
+  now = Date.now(),
+) {
+  const activeRows = rows.filter((row) => validGids.has(row.gid));
+  const reviewedRows = activeRows.filter((row) => {
+    const state = row.state && typeof row.state === 'object' ? row.state as { reps?: unknown } : {};
+    return Number(state.reps ?? 0) > 0;
+  });
+  const matureCount = activeRows.filter((row) => {
+    const state = row.state && typeof row.state === 'object' ? row.state as { stability?: unknown } : {};
+    const reps = row.state && typeof row.state === 'object' ? Number((row.state as { reps?: unknown }).reps ?? 0) : 0;
+    return reps > 0 && Number(state.stability ?? 0) >= 21;
+  }).length;
+  return {
+    dueCount: activeRows.filter((row) => Number(row.due) <= now).length,
+    matureCount,
+    streak: reviewStreak(reviewedRows, now),
+    reviewedRows,
+  };
+}
+
 interface ProgressState {
   dueCount: number;
   matureCount: number;
@@ -55,33 +79,33 @@ export const useProgressStore = create<ProgressState>((set) => ({
   loadStats: async () => {
     set({ loading: true });
     try {
-      const [{ db }, { dueCount }, { loadAllLectures }] = await Promise.all([
+      const [{ db }, { loadAllLectures }] = await Promise.all([
         import('../db/db'),
-        import('../lib/srs'),
         import('../data/lectures'),
       ]);
-      const [due, rows, lectures] = await Promise.all([
-        dueCount(),
+      const [rows, lectures] = await Promise.all([
         db.cards.toArray(),
         loadAllLectures(),
       ]);
-      const validGids = new Set(
-        lectures.flatMap((lecture) => lecture.cards.map((card) => `${lecture.id}.${card.id}`)),
-      );
-      const reviewedRows = rows.filter((row) => {
-        const state = row.state && typeof row.state === 'object' ? row.state as { reps?: unknown } : {};
-        return validGids.has(row.gid) && Number(state.reps ?? 0) > 0;
-      });
-      const reviewed = reviewedRows.length;
-      const mature = rows.filter((row) => {
-        if (!validGids.has(row.gid)) return false;
-        const state = row.state && typeof row.state === 'object' ? row.state as { stability?: unknown } : {};
-        return Number(state.stability ?? 0) >= 21;
-      }).length;
+      const [quizResults, { readLecturePositions }, { lectureCompletionPercent }] = await Promise.all([
+        db.quizResults.toArray(),
+        import('../lib/lectureProgress'),
+        import('../lib/lectureCompletion'),
+      ]);
+      const validGids = new Map<string, string>();
+      for (const lecture of lectures) for (const card of lecture.cards) validGids.set(`${lecture.id}.${card.id}`, lecture.id);
+      const { dueCount: due, matureCount: mature, streak, reviewedRows } = calculateCardStats(rows, validGids);
       const errors = readErrorJournalCount();
-      const streak = reviewStreak(rows);
-      const totalCards = validGids.size;
-      const progress = totalCards ? Math.round((reviewed / totalCards) * 100) : 0;
+      const positions = readLecturePositions();
+      const lectureProgress = lectures.map((lecture) => lectureCompletionPercent(
+        { id: lecture.id, cards: lecture.cards.length, quiz: lecture.quiz.length, vf: lecture.vf.length },
+        Math.max(
+          reviewedRows.filter((row) => validGids.get(row.gid) === lecture.id).length,
+          (positions[lecture.id] ?? -1) + 1,
+        ),
+        quizResults,
+      ));
+      const progress = lectureProgress.length ? Math.round(lectureProgress.reduce((sum, value) => sum + value, 0) / lectureProgress.length) : 0;
 
       // Keep the legacy keys in step so the settings sync payload carries fresh values.
       localStorage.setItem('sa_error_count', String(errors));

@@ -13,7 +13,6 @@ const LecturesPage = lazy(() => import('./pages/LecturesPage').then((module) => 
 const DraftPreviewPage = lazy(() => import('./pages/DraftPreviewPage').then((module) => ({ default: module.DraftPreviewPage })));
 const ProgressPage = lazy(() => import('./pages/ProgressPage').then((module) => ({ default: module.ProgressPage })));
 const LecturePage = lazy(() => import('./pages/LecturePage'));
-const GlobalPracticePage = lazy(() => import('./pages/GlobalPracticePage').then((module) => ({ default: module.GlobalPracticePage })));
 const PediatrieQcmPage = lazy(() => import('./pages/PediatrieQcmPage').then((module) => ({ default: module.PediatrieQcmPage })));
 const NotesPage = lazy(() => import('./pages/NotesPage').then((module) => ({ default: module.NotesPage })));
 const SettingsPage = lazy(() => import('./pages/SettingsPage').then((module) => ({ default: module.SettingsPage })));
@@ -43,7 +42,7 @@ function SignedInApp() {
       <Route path="/draft/:id" element={<DraftPreviewPage />} />
       <Route path="/progress" element={<ProgressPage />} />
       <Route path="/lecture/:id" element={<LecturePage />} />
-      <Route path="/quiz" element={<GlobalPracticePage kind="quiz" />} />
+      <Route path="/quiz" element={<Navigate to="/lectures" replace />} />
       <Route path="/pediatrie-qcm" element={<PediatrieQcmPage />} />
       <Route path="/notes" element={<NotesPage />} />
       <Route path="/settings" element={<SettingsPage />} />

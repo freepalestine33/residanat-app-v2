@@ -1,5 +1,5 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
-import { getBody, requireMethod, sendError } from '../_lib/http';
+import { ApiError, getBody, requireMethod, sendError } from '../_lib/http';
 import { authenticateRequest } from '../_lib/supabase';
 import { LectureSchema } from '../../src/lib/schema';
 import { createClient } from '@supabase/supabase-js';
@@ -14,14 +14,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     let supabaseClient = null;
 
     if (configuredSecret && providedSecret === configuredSecret) {
-      // Secret-authenticated webhook (service-level)
       const url = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
-      const anonKey = process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY;
-      if (url && anonKey) {
-        supabaseClient = createClient(url, anonKey);
+      const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      if (!url || !serviceRoleKey) {
+        throw new ApiError(503, 'Supabase service configuration is required for n8n lecture imports.');
       }
+      supabaseClient = createClient(url, serviceRoleKey);
     } else {
-      // User-authenticated via Supabase token
       const client = await authenticateRequest(req);
       authenticatedUserId = client.user.id;
       supabaseClient = client.supabase;
@@ -32,6 +31,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     if (body.lecture && typeof body.lecture === 'object') {
       lecture = LectureSchema.parse(body.lecture);
+      if (body.pediatrie === true || typeof body.moduleId === 'string') {
+        lecture = LectureSchema.parse({
+          ...lecture,
+          moduleId: typeof body.moduleId === 'string' ? body.moduleId : 'builtin-pediatrie',
+          subfolder: typeof body.subfolder === 'string'
+            ? body.subfolder
+            : lecture.subfolder ?? undefined,
+        });
+      }
     } else if (typeof body.text === 'string' && body.text.trim()) {
       // n8n provided raw text, call Gemini or OpenAI directly
       const provider = body.provider === 'openai' || (typeof body.apiKey === 'string' && body.apiKey.startsWith('sk-'))
@@ -115,21 +123,26 @@ Réponds UNIQUEMENT avec un JSON valide :
       return res.status(400).json({ error: 'Fournir "lecture" (objet JSON) ou "text" (texte extrait du PDF).' });
     }
 
-    // If authenticated with Supabase user, save to user's lectures table
-    let savedToDatabase = false;
-    if (supabaseClient && (authenticatedUserId || body.userId)) {
-      const targetUserId = authenticatedUserId || String(body.userId);
-      const { error: dbError } = await supabaseClient
-        .from('lectures')
-        .upsert({
-          id: lecture.id,
-          user_id: targetUserId,
-          name: lecture.name,
-          content: lecture,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'user_id,id' });
+    const targetUserId = authenticatedUserId
+      ?? (typeof body.userId === 'string' && body.userId.trim() ? body.userId.trim() : null);
+    if (!targetUserId) {
+      throw new ApiError(400, 'A recipient userId is required to save the imported lecture.');
+    }
+    if (!supabaseClient) throw new ApiError(503, 'Supabase is not configured for lecture imports.');
 
-      if (!dbError) savedToDatabase = true;
+    const { error: dbError } = await supabaseClient
+      .from('lectures')
+      .upsert({
+        id: lecture.id,
+        user_id: targetUserId,
+        name: lecture.name,
+        content: lecture,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id,id' });
+
+    if (dbError) {
+      console.error('Failed to save imported lecture', dbError);
+      throw new ApiError(502, 'The lecture was received but could not be saved to the app database.');
     }
 
     return res.status(200).json({
@@ -141,7 +154,7 @@ Réponds UNIQUEMENT avec un JSON valide :
         quiz: lecture.quiz.length,
         vf: lecture.vf.length,
       },
-      savedToDatabase,
+      savedToDatabase: true,
     });
   } catch (error) {
     return sendError(res, error);

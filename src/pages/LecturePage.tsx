@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, BookOpenText, Check, Clipboard, Layers3, ListChecks, RotateCcw, StickyNote } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpenText, Check, Clipboard, Layers3, ListChecks, Pencil, RotateCcw, StickyNote, X } from 'lucide-react';
 import { Header } from '../components/layout/Header';
 import { TabBar } from '../components/layout/TabBar';
 import { coreTabs } from '../components/layout/tabs';
@@ -18,6 +18,7 @@ import { CardNoteControl } from '../components/ui/CardNoteControl';
 import { CardSpeakButton } from '../components/ui/CardSpeakButton';
 import { CardAddControl } from '../components/ui/CardAddControl';
 import { CardEditControl } from '../components/ui/CardEditControl';
+import { QcmQuestionActions } from '../components/ui/QcmQuestionActions';
 import { NoteAudioPlayer } from '../components/ui/NoteAudioPlayer';
 import { NoteImage } from '../components/ui/NoteImage';
 import { NoteMemo } from '../components/ui/NoteMemo';
@@ -27,6 +28,8 @@ import { CARDS_UPDATED_EVENT } from '../lib/customCards';
 import { loadLegacyNotes, type LegacyNote } from '../lib/legacyNotes';
 import { readLecturePosition, readLectureSection, saveLecturePosition, saveLectureSection } from '../lib/lectureProgress';
 import type { Lecture } from '../lib/schema';
+import { db } from '../db/db';
+import { queueSyncChange } from '../lib/syncEvents';
 import { useCardStore } from '../stores/cardStore';
 import { useNoteStore } from '../stores/noteStore';
 import { useProgressStore } from '../stores/progressStore';
@@ -48,6 +51,24 @@ const sections: Array<{ id: Section; label: string; icon: typeof BookOpenText; c
   { id: 'notes', label: 'Notes', icon: StickyNote },
 ];
 
+function QcmActionsGuide() {
+  return (
+    <details className="qcm-actions-guide">
+      <summary>Icônes et actions de cette question</summary>
+      <div className="qcm-actions-guide-content">
+        <p><strong>🏷 Tags</strong> : ajouter ou modifier les tags de la question, par exemple « hyper tombables » ou « à revoir » ; ils servent aussi de filtres.</p>
+        <p><strong>⌕ Rechercher</strong> : copier le contexte, l’énoncé et toutes les propositions, puis lancer une recherche Google.</p>
+        <p><strong>💬 Commentaire / notes</strong> : ouvrir une note personnelle pour un moyen mnémotechnique, un rappel ou une correction. Les notes restent sur cet appareil.</p>
+        <p><strong>⋯ Options</strong> : <em>Changer de cours</em> réattribue la question à un cours ou à « Non classé » ; <em>Modifier la clé</em> permet de corriger les bonnes réponses. Ces changements sont enregistrés localement et signalés par « modifié ».</p>
+        <p><strong>Éliminer (○ / ×)</strong> : barrer une proposition puis cliquer de nouveau pour la restaurer ; indisponible après vérification.</p>
+        <p><strong>Vérifier</strong> : soumettre les choix. Le score est tout ou rien : toutes les bonnes réponses doivent être cochées, sans réponse en trop. Un son indique le résultat.</p>
+        <p><strong>Recommencer</strong> : effacer la réponse et les éliminations. <strong>🔊 Justification</strong> : lire l’explication avec la synthèse vocale du navigateur (voix française si disponible) ; cliquer de nouveau pour arrêter.</p>
+        <p className="muted">Tags, notes, modifications, résultats, favoris et éliminations sont enregistrés dans le stockage local du navigateur sur cet appareil.</p>
+      </div>
+    </details>
+  );
+}
+
 function getHttpLink(value: string) {
   try {
     const url = new URL(value);
@@ -61,6 +82,11 @@ export default function LecturePage() {
   const { id = '' } = useParams();
   const [searchParams] = useSearchParams();
   const [lecture, setLecture] = useState<Lecture | null>(null);
+  const [editingKeys, setEditingKeys] = useState(false);
+  const [keysDraft, setKeysDraft] = useState('');
+  const [keysEditable, setKeysEditable] = useState(false);
+  const [keysSaving, setKeysSaving] = useState(false);
+  const [keysError, setKeysError] = useState('');
   const [uploadedPdf, setUploadedPdf] = useState<{ url: string; name?: string } | null>(null);
   const [pdfError, setPdfError] = useState('');
   const [error, setError] = useState('');
@@ -71,6 +97,10 @@ export default function LecturePage() {
   const [reviewed, setReviewed] = useState<Record<string, boolean>>({});
   const [selections, setSelections] = useState<Record<string, string[]>>({});
   const [quizResults, setQuizResults] = useState<Record<string, boolean>>({});
+  const [quizKeyOverrides, setQuizKeyOverrides] = useState<Record<string, boolean[]>>(() => {
+    try { return JSON.parse(localStorage.getItem('residanat:qcm-key-overrides:v1') || '{}') as Record<string, boolean[]>; } catch { return {}; }
+  });
+  const [activeQuizIndex, setActiveQuizIndex] = useState(0);
   const [quizSummaryOpen, setQuizSummaryOpen] = useState(false);
   const [quizIncorrectOnly, setQuizIncorrectOnly] = useState(false);
   const [retryingQuizIds, setRetryingQuizIds] = useState<Record<string, boolean>>({});
@@ -122,6 +152,9 @@ export default function LecturePage() {
   useEffect(() => {
     let active = true;
     setLecture(null);
+    setEditingKeys(false);
+    setKeysEditable(false);
+    setKeysError('');
     setUploadedPdf(null);
     setPdfError('');
     setError('');
@@ -133,6 +166,7 @@ export default function LecturePage() {
     setReviewed({});
     setSelections({});
     setQuizResults({});
+    setActiveQuizIndex(0);
     setQuizSummaryOpen(false);
     setQuizIncorrectOnly(false);
     setRetryingQuizIds({});
@@ -144,7 +178,11 @@ export default function LecturePage() {
     setRestartNotice('');
     setRestartingAnswers(false);
     loadLectureById(id)
-      .then((data) => { if (active) setLecture(data); })
+      .then(async (data) => {
+        if (!active) return;
+        setLecture(data);
+        setKeysEditable(Boolean(await db.userLectures.get(id)));
+      })
       .catch((reason: unknown) => {
         if (!active) return;
         setNotFound(reason instanceof LectureNotFoundError);
@@ -176,6 +214,33 @@ export default function LecturePage() {
     };
   }, [id]);
 
+  const saveLectureKeys = async () => {
+    if (!lecture || keysSaving) return;
+    const keys = keysDraft.split('\n').map((item) => item.trim()).filter(Boolean);
+    setKeysSaving(true);
+    setKeysError('');
+    try {
+      const stored = await db.userLectures.get(lecture.id);
+      if (!stored) throw new Error('Ce cours ne peut pas être modifié ici.');
+      const content = { ...stored.content, keys };
+      const updatedAt = Date.now();
+      await db.userLectures.put({ ...stored, content, updatedAt });
+      await queueSyncChange('lectures', lecture.id, 'upsert', {
+        id: lecture.id,
+        name: stored.name,
+        content,
+        updated_at: new Date(updatedAt).toISOString(),
+        deleted_at: null,
+      });
+      setLecture((current) => current ? { ...current, keys } : current);
+      setEditingKeys(false);
+    } catch (reason) {
+      setKeysError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setKeysSaving(false);
+    }
+  };
+
   useEffect(() => {
     const onCardsUpdated = () => {
       void loadLectureById(id)
@@ -192,6 +257,13 @@ export default function LecturePage() {
     const saved = readLecturePosition(lecture.id);
     if (saved === null) return;
     setActiveCardIndex(Math.max(0, Math.min(saved, lecture.cards.length - 1)));
+  }, [lecture]);
+
+  useEffect(() => {
+    if (!lecture) return;
+    // Custom cards can be added or removed while this page is open. Keep the
+    // selected position valid when the refreshed lecture has fewer cards.
+    setActiveCardIndex((index) => Math.min(index, Math.max(0, lecture.cards.length - 1)));
   }, [lecture]);
 
   useEffect(() => {
@@ -323,6 +395,7 @@ export default function LecturePage() {
       await restartLectureAnswers(lecture.id);
       setSelections({});
       setQuizResults({});
+      setActiveQuizIndex(0);
       setQuizSummaryOpen(false);
       setQuizIncorrectOnly(false);
       setRetryingQuizIds({});
@@ -333,6 +406,11 @@ export default function LecturePage() {
       setRestartingAnswers(false);
     }
   };
+
+  useEffect(() => {
+    const questionCount = lecture ? filterQuizQuestions(lecture.quiz, quizResults, quizIncorrectOnly).length : 0;
+    if (activeQuizIndex >= questionCount) setActiveQuizIndex(Math.max(0, questionCount - 1));
+  }, [activeQuizIndex, lecture, quizResults, quizIncorrectOnly]);
 
   if (error && !lecture) {
     return <><Header /><TabBar tabs={coreTabs} /><main className="wrap"><section className="panel"><p className="eyebrow">{notFound ? 'Cours introuvable' : 'Erreur de chargement'}</p><h2>{notFound ? 'Ce cours n’est pas disponible.' : 'Le cours ne peut pas être chargé.'}</h2><p className="muted">{notFound ? 'Vérifiez le lien ou choisissez un cours dans la liste.' : 'Réessayez plus tard, ou revenez à la liste des cours.'}</p>{!notFound && <p className="muted">{error}</p>}<Link className="btn ghost" to="/lectures">Retour aux cours</Link></section></main></>;
@@ -365,6 +443,7 @@ export default function LecturePage() {
   const toggleIncorrectQuizFilter = () => {
     const showOnlyIncorrect = !quizIncorrectOnly;
     setQuizIncorrectOnly(showOnlyIncorrect);
+    setActiveQuizIndex(0);
     if (showOnlyIncorrect) {
       setSelections((current) => {
         const next = { ...current };
@@ -442,9 +521,14 @@ export default function LecturePage() {
           <div className="panel">
             <div className="overview-heading-row">
               <h2>Points clés</h2>
+              {keysEditable && <button type="button" className="card-web-search-button" aria-label="Modifier les points clés" title="Modifier les points clés" onClick={() => { setKeysDraft(lecture.keys.join('\n')); setKeysError(''); setEditingKeys((open) => !open); }}><Pencil size={16} aria-hidden="true" /></button>}
               <CardSpeakButton text={overviewSpeech} label="le résumé du cours" />
             </div>
-            {lecture.keys.length ? <ol className="content-list">{lecture.keys.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ol> : <p className="muted">Aucun point clé disponible.</p>}
+            {editingKeys ? <div className="card-note-editor card-add-editor">
+              <label><span className="field-label">Un point clé par ligne</span><textarea value={keysDraft} onChange={(event) => setKeysDraft(event.target.value)} rows={Math.max(4, Math.min(12, lecture.keys.length + 2))} autoFocus /></label>
+              {keysError && <p className="notice error" role="alert">{keysError}</p>}
+              <div className="btn-row"><button type="button" className="btn btn-sm" onClick={() => void saveLectureKeys()} disabled={keysSaving}><Check size={15} /> {keysSaving ? 'Enregistrement…' : 'Enregistrer'}</button><button type="button" className="btn ghost btn-sm" onClick={() => setEditingKeys(false)} disabled={keysSaving}><X size={15} /> Annuler</button></div>
+            </div> : lecture.keys.length ? <ol className="content-list">{lecture.keys.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ol> : <p className="muted">Aucun point clé disponible.</p>}
             <CardNoteControl relation={`keys:${lecture.id}`} label="Points clés du cours" />
             <h2 style={{ marginTop: '1.2rem' }}>Contrastes à retenir</h2>
             {lecture.contrasts.length ? <ul className="content-list">{lecture.contrasts.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul> : <p className="muted">Aucun contraste disponible.</p>}
@@ -460,7 +544,7 @@ export default function LecturePage() {
             </>}
             {lecture.cards.length > 0 && <div className="cards-study-main">
                 {(() => {
-                  const card = lecture.cards[activeCardIndex];
+                  const card = lecture.cards[Math.min(activeCardIndex, lecture.cards.length - 1)];
                   return <article key={card.id} id="lecture-source-card" className="card lecture-flashcard" data-card-key={`${lecture.id}.${card.id}`}>
                     <div className="lecture-flashcard-topline">
                       <div className="lecture-flashcard-meta">
@@ -533,19 +617,36 @@ export default function LecturePage() {
           <section aria-label="QCM du cours">
             <p className="muted section-intro">Sélectionnez toutes les propositions correctes, puis vérifiez votre réponse.</p>
             {lecture.quiz.length === 0 && <p className="panel muted">Aucun QCM disponible.</p>}
-            {lecture.quiz.map((question, index) => {
+            <nav className="quiz-question-navigation" aria-label="Navigation des questions">
+              {quizReviewQuestions.map((question, index) => {
+                const result = quizResults[question.id];
+                return <button key={question.id} type="button" className={`quiz-question-jump${result === true ? ' is-correct' : result === false ? ' is-incorrect' : ''}${quizReviewQuestions[activeQuizIndex]?.id === question.id ? ' is-active' : ''}`} aria-label={`Question ${index + 1}${result === true ? ', correcte' : result === false ? ', incorrecte' : ''}`} aria-current={quizReviewQuestions[activeQuizIndex]?.id === question.id ? 'step' : undefined} onClick={() => { setActiveQuizIndex(index); document.getElementById(`focus-${question.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>{index + 1}</button>;
+              })}
+            </nav>
+            {quizReviewQuestions.map((question, index) => {
               const selected = selections[question.id] ?? [];
               const result = quizResults[question.id];
+              const effectiveOptions = question.opts.map((option, optionIndex) => ({ ...option, ok: quizKeyOverrides[`${lecture.id}.${question.id}`]?.[optionIndex] ?? option.ok }));
               return (
-                <article key={question.id} id={`focus-${question.id}`} className="card quiz-question">
-                  <p className="eyebrow">Question {index + 1} / {lecture.quiz.length}</p>
+                <article key={question.id} id={`focus-${question.id}`} className="card quiz-question" hidden={index !== activeQuizIndex}>
+                  <div className="quiz-card-meta"><p className="eyebrow">Question {index + 1} / {lecture.quiz.length}{quizKeyOverrides[`${lecture.id}.${question.id}`] ? ' · modifié' : ''}</p>
+                    <div className="quiz-card-meta-actions">
+                      <QcmQuestionActions id={`${lecture.id}.${question.id}`} label={`Question ${index + 1}`} fullText={[question.q, ...effectiveOptions.map((option, optionIndex) => `${String.fromCharCode(65 + optionIndex)}. ${option.t}`)].join('\n')} options={effectiveOptions} onSaveKey={(updated) => {
+                        const next = { ...quizKeyOverrides, [`${lecture.id}.${question.id}`]: updated.map((option) => option.ok) };
+                        setQuizKeyOverrides(next);
+                        try { localStorage.setItem('residanat:qcm-key-overrides:v1', JSON.stringify(next)); } catch { /* local storage may be unavailable */ }
+                        setQuizResults((current) => { const clean = { ...current }; delete clean[question.id]; return clean; });
+                      }} />
+                      <CardNoteControl relation={`quiz:${lecture.id}.${question.id}`} label={`Question ${index + 1}`} question={question.q} answer={effectiveOptions.filter((option) => option.ok).map((option) => option.t).join('\n')} />
+                    </div>
+                  </div>
+                  <QcmActionsGuide />
                   <h3 className="question-text">{question.q}</h3>
                   {renderQuizSources(question.cards)}
-                  <CardNoteControl relation={`quiz:${lecture.id}.${question.id}`} label={`Question ${index + 1}`} />
                   {question.src && <p className="muted">Source : {question.src}</p>}
                   <fieldset className="option-list" disabled={result !== undefined}>
                     <legend className="sr-only">Choix de réponse</legend>
-                    {question.opts.map((option, optionIndex) => {
+                    {effectiveOptions.map((option, optionIndex) => {
                       const optionId = `${lecture.id}-${question.id}-${optionIndex}`;
                       const isSelected = selected.includes(String(optionIndex));
                       const optionClass = result !== undefined && option.ok ? 'option-correct' : result !== undefined && isSelected && !option.ok ? 'option-incorrect' : '';
@@ -558,10 +659,15 @@ export default function LecturePage() {
                     })}
                   </fieldset>
                   {result === undefined ? (
-                    <button className="btn" type="button" disabled={!selected.length} onClick={() => void verifyQuiz(question.id, isCorrectSelection(question.opts.flatMap((option, optionIndex) => option.ok ? [String(optionIndex)] : []), selected), selected)}>Vérifier</button>
+                    <button className="btn" type="button" disabled={!selected.length} onClick={() => void verifyQuiz(question.id, isCorrectSelection(effectiveOptions.flatMap((option, optionIndex) => option.ok ? [String(optionIndex)] : []), selected), selected)}>Vérifier</button>
                   ) : (
                     <p className={result ? 'notice success' : 'notice error'} role="status">{result ? 'Bonne réponse.' : 'Réponse incorrecte.'} {question.explain}</p>
                   )}
+                  <nav className="cards-study-navigation" aria-label="Navigation des QCM">
+                    <button className="btn ghost" type="button" disabled={index === 0} onClick={() => { setActiveQuizIndex(index - 1); document.getElementById(`focus-${quizReviewQuestions[index - 1]?.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}><ArrowLeft size={16} aria-hidden="true" /> Précédente</button>
+                    <span>Question {index + 1} sur {quizReviewQuestions.length}</span>
+                    <button className="btn" type="button" disabled={index === quizReviewQuestions.length - 1} onClick={() => { setActiveQuizIndex(index + 1); document.getElementById(`focus-${quizReviewQuestions[index + 1]?.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }}>Suivante <ArrowRight size={16} aria-hidden="true" /></button>
+                  </nav>
                   {question.cards.length > 0 && <p className="muted linked-cards">Cartes liées : {question.cards.join(', ')}</p>}
                 </article>
               );

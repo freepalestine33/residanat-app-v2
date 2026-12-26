@@ -95,6 +95,7 @@ export async function saveLecturePosition(lectureId: string, index: number) {
   positions[lectureId] = index;
   localStorage.setItem(LECTURE_POSITIONS_KEY, JSON.stringify(positions));
   await queueProgressSync();
+  window.dispatchEvent(new Event('residanat:lecture-progress-updated'));
 }
 
 export async function saveLectureSection(lectureId: string, section: LectureSection) {

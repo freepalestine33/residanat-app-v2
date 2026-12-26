@@ -44,7 +44,7 @@ describe('loadPediatrieQcmContext', () => {
 
     expect(context.count).toBe(1);
     expect(context.text).toContain('Quel signe faut-il retenir ?');
-    expect(context.text).toContain('Réponses enregistrées : B (source)');
+    expect(context.text).toContain('Corrigé: B');
     expect(context.text).toContain('N’en crée pas de nouvelles');
   });
 });

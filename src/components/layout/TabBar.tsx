@@ -3,7 +3,6 @@ import { NavLink } from 'react-router-dom';
 import { preloadRoute } from '../../lib/preloadRoute';
 import {
   BookOpenCheck,
-  CheckSquare,
   FileText,
   Gauge,
   Home,
@@ -23,7 +22,6 @@ interface TabBarProps {
 const tabIcons = {
   '/': Home,
   '/study': BookOpenCheck,
-  '/quiz': CheckSquare,
   '/lectures': Library,
   '/notes': FileText,
   '/progress': Gauge,

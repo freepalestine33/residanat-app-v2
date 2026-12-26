@@ -6,3 +6,6 @@ dist/
 *.tsbuildinfo
 data/drafts/
 data/published-drafts/
+
+# Local Netlify folder
+.netlify

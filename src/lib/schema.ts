@@ -3,6 +3,7 @@ import { z } from 'zod';
 /** Lecture format (schema v1) — same shape as the original single-file app, now validated. */
 export const CardSchema = z.object({
   id: z.string(),
+  topic: z.string().optional(),
   type: z.enum(['basic', 'contrast']),
   q: z.string(),
   a: z.string(),

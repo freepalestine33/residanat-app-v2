@@ -4,7 +4,6 @@ const routeImports: Record<string, () => Promise<unknown>> = {
   '/draft': () => import('../pages/DraftPreviewPage'),
   '/progress': () => import('../pages/ProgressPage'),
   '/lecture': () => import('../pages/LecturePage'),
-  '/quiz': () => import('../pages/GlobalPracticePage'),
   '/notes': () => import('../pages/NotesPage'),
   '/settings': () => import('../pages/SettingsPage'),
 };

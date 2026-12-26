@@ -64,6 +64,23 @@ export type PediatrieQcmItem = {
   question: PediatrieQcmQuestion;
 };
 
+export function formatPediatrieQcmSource(lecture: PediatrieQcmDatabase['modules'][number]['lectures'][number]): { text: string; count: number } {
+  const seen = new Set<string>();
+  const items = lecture.sections.flatMap((section) => section.questions.map((question) => {
+    const propositions = [...new Set(Object.entries(question.options).map(([letter, value]) => `${letter}. ${value.trim()}`))];
+    const canonical = `${question.question}\n${propositions.join('\n')}\n${question.explanation}`
+      .toLocaleLowerCase('fr').replace(/\s+/g, ' ').trim();
+    if (seen.has(canonical)) return '';
+    seen.add(canonical);
+    return [question.subject ? `[${question.subject}]` : `[${section.title}]`, question.question, ...propositions,
+      question.correctAnswers.length ? `Corrigé: ${question.correctAnswers.join(', ')}${question.answerVerified ? '' : ' (non vérifié)'}` : '',
+      question.explanation.trim()].filter(Boolean).join('\n');
+  }).filter(Boolean));
+  return { count: items.length, text: ['<banque_qcm_pediatrie>',
+    `Questions réelles de la banque pour « ${lecture.title} » (${items.length}). Utilise-les uniquement pour hiérarchiser les points clés et cartes. N’en crée pas de nouvelles et ne produis aucun vrai/faux.`,
+    ...items, '</banque_qcm_pediatrie>'].join('\n\n') };
+}
+
 export function getPediatrieQcmHref(module?: string | null, lecture?: string | null): string {
   const params = new URLSearchParams();
   if (module) params.set('module', module);
@@ -86,25 +103,7 @@ export async function loadPediatrieQcmContext(moduleTitle: string | undefined, l
     .find((item) => normalize(item.title) === normalize(lectureTitle));
   if (!lecture) return { text: '', count: 0 };
 
-  const items = lecture.sections.flatMap((section) => section.questions.map((question) => [
-    `QCM ${question.id}${question.subject ? ` · ${question.subject}` : ''}`,
-    `Énoncé : ${question.question}`,
-    question.context ? `Contexte : ${question.context}` : '',
-    `Propositions : ${Object.entries(question.options).map(([letter, text]) => `${letter}. ${text}`).join(' | ') || 'non transcrites'}`,
-    `Réponses enregistrées : ${question.correctAnswers.join(', ') || 'non disponibles'}${question.answerStatus ? ` (${question.answerStatus})` : ''}`,
-    question.explanation ? `Explication de la source : ${question.explanation}` : '',
-    `Sources : ${question.sources.map((source) => source.label).join(', ') || section.sourceLabel || 'non précisées'}`,
-  ].filter(Boolean).join('\n')));
-
-  return {
-    text: [
-      '<banque_qcm_pediatrie>',
-      `Questions réelles de la banque pour « ${lecture.title} » (${items.length}). Utilise-les uniquement pour hiérarchiser les points clés et cartes. N’en crée pas de nouvelles et ne produis aucun vrai/faux.`,
-      ...items,
-      '</banque_qcm_pediatrie>',
-    ].join('\n\n'),
-    count: items.length,
-  };
+  return formatPediatrieQcmSource(lecture);
 }
 
 export async function loadPediatrieQcmDatabase(): Promise<PediatrieQcmDatabase> {

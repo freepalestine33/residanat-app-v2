@@ -14,6 +14,7 @@
     "lecture:draft": "tsx scripts/draft-lecture.ts",
     "lecture:import": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --import tsx scripts/import-lecture.ts",
     "lecture:publish": "tsx scripts/publish-lecture.ts",
+    "pediatrie:qcm:export": "node --env-file-if-exists=.env --env-file-if-exists=.env.local scripts/export-pediatrie-qcm.mjs",
     "test": "vitest run"
   },
   "dependencies": {

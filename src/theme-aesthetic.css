@@ -269,10 +269,9 @@ h1, h2, h3 { letter-spacing: -0.035em; }
   background: var(--card);
   transition: border-color 0.15s ease, background-color 0.15s ease;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .option-row:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); }
 }
-.practice-question .option-row:has(input:checked):not(.option-correct):not(.option-incorrect),
 .selected-answer { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent) inset; }
 .option-row.option-correct { border-color: var(--green); background: var(--green-soft); }
 .option-row.option-incorrect { border-color: var(--red); background: var(--red-soft); }

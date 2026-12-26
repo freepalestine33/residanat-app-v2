@@ -5,6 +5,8 @@ import { Header } from '../components/layout/Header';
 import { TabBar } from '../components/layout/TabBar';
 import { coreTabs } from '../components/layout/tabs';
 import '../styles/pediatrie-qcm.css';
+import { QcmQuestionActions } from '../components/ui/QcmQuestionActions';
+import { CardNoteControl } from '../components/ui/CardNoteControl';
 import {
   flattenPediatrieQcm,
   loadPediatrieQcmDatabase,
@@ -21,7 +23,6 @@ import {
 } from '../lib/pediatrieQcm';
 
 const PROGRESS_KEY = 'easymed:pediatrie-qcm-progress:v1';
-const PAGE_SIZE = 20;
 
 function getCorrectionLabel(question: PediatrieQcmItem['question']): string {
   if (!question.correctAnswers.length) return 'Sans corrigé';
@@ -48,7 +49,13 @@ export function PediatrieQcmPage() {
   const [unansweredOnly, setUnansweredOnly] = useState(false);
   const [incorrectOnly, setIncorrectOnly] = useState(false);
   const [selections, setSelections] = useState<Record<string, string[]>>({});
-  const [page, setPage] = useState(1);
+  const [questionIndex, setQuestionIndex] = useState(0);
+  const [answerOverrides, setAnswerOverrides] = useState<Record<string, string[]>>(() => {
+    try { return JSON.parse(window.localStorage.getItem('residanat:pediatrie-qcm-key-overrides:v1') || '{}') as Record<string, string[]>; } catch { return {}; }
+  });
+  const [eliminatedOptions, setEliminatedOptions] = useState<Record<string, string[]>>(() => {
+    try { return JSON.parse(window.localStorage.getItem('residanat:pediatrie-qcm-eliminated:v1') || '{}') as Record<string, string[]>; } catch { return {}; }
+  });
 
   useEffect(() => {
     let active = true;
@@ -77,15 +84,22 @@ export function PediatrieQcmPage() {
     const selectedLecture = selectedModule.lectures.find((lecture) =>
       lecture.id === requestedLecture || normalizeQcmSearch(lecture.title) === normalizeQcmSearch(requestedLecture),
     );
-    if (selectedLecture) setLectureId(selectedLecture.id);
+    if (selectedLecture) setLectureId(`${selectedModule.id}::${selectedLecture.id}`);
   }, [database, searchParams]);
 
   const items = useMemo(() => database ? flattenPediatrieQcm(database) : [], [database]);
   const selectedModule = database?.modules.find((module) => module.id === moduleId);
-  const availableLectures = selectedModule?.lectures ?? [];
+  const availableLectures = database
+    ? (selectedModule ? [selectedModule] : database.modules).flatMap((module) => module.lectures.map((lecture) => ({
+      ...lecture,
+      moduleId: module.id,
+      moduleTitle: module.title,
+      filterValue: `${module.id}::${lecture.id}`,
+    })))
+    : [];
   const scopedItems = useMemo(() => items.filter((item) =>
     (!moduleId || item.module.id === moduleId) &&
-    (!lectureId || item.lecture.id === lectureId),
+    (!lectureId || `${item.module.id}::${item.lecture.id}` === lectureId),
   ), [items, moduleId, lectureId]);
 
   const resourceOptions = useMemo(() => {
@@ -144,9 +158,8 @@ export function PediatrieQcmPage() {
     () => summarizePediatrieQcmProgress(resourceItems.map((item) => item.question), progress),
     [progress, resourceItems],
   );
-  const pageCount = Math.max(1, Math.ceil(visibleItems.length / PAGE_SIZE));
-  const currentPage = Math.min(page, pageCount);
-  const pageItems = visibleItems.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const currentQuestionIndex = Math.min(questionIndex, Math.max(0, visibleItems.length - 1));
+  const currentItem = visibleItems[currentQuestionIndex];
   const progressPercent = scopedProgress.total ? Math.round((scopedProgress.answered / scopedProgress.total) * 100) : 0;
   const correctnessPercent = scopedProgress.answered
     ? Math.round((scopedProgress.correct / scopedProgress.answered) * 100)
@@ -179,6 +192,12 @@ export function PediatrieQcmPage() {
     const updated = { ...progress };
     delete updated[questionId];
     saveProgress(updated);
+    setEliminatedOptions((current) => {
+      const next = { ...current };
+      delete next[questionId];
+      try { window.localStorage.setItem('residanat:pediatrie-qcm-eliminated:v1', JSON.stringify(next)); } catch { /* local storage may be unavailable */ }
+      return next;
+    });
     setSelections((current) => {
       const next = { ...current };
       delete next[questionId];
@@ -190,13 +209,13 @@ export function PediatrieQcmPage() {
     setModuleId(value);
     setLectureId('');
     setResourceFilters([]);
-    setPage(1);
+    setQuestionIndex(0);
   };
 
   const changeLecture = (value: string) => {
     setLectureId(value);
     setResourceFilters([]);
-    setPage(1);
+    setQuestionIndex(0);
   };
 
   const selectedResources = resourceFilters.map((value) => resourceOptions.find(([option]) => option === value)?.[1]).filter((label): label is string => Boolean(label));
@@ -234,7 +253,7 @@ export function PediatrieQcmPage() {
                 <input
                   type="search"
                   value={query}
-                  onChange={(event) => { setQuery(event.target.value); setPage(1); }}
+                  onChange={(event) => { setQuery(event.target.value); setQuestionIndex(0); }}
                   placeholder="Rechercher une question, une proposition ou une ressource…"
                 />
               </label>
@@ -249,8 +268,8 @@ export function PediatrieQcmPage() {
                 <label>
                   <span className="field-label">Cours / lecture</span>
                   <select value={lectureId} onChange={(event) => changeLecture(event.target.value)} disabled={!availableLectures.length}>
-                    <option value="">Tous les cours{selectedModule ? ` (${selectedModule.lectures.length})` : ''}</option>
-                    {availableLectures.map((lecture) => <option key={lecture.id} value={lecture.id}>{lecture.title}</option>)}
+                    <option value="">Tous les cours ({availableLectures.length})</option>
+                    {availableLectures.map((lecture) => <option key={lecture.filterValue} value={lecture.filterValue}>{lecture.title}{!selectedModule ? ` · ${lecture.moduleTitle}` : ''}</option>)}
                   </select>
                 </label>
                 <div className="pediatrie-qcm-resource-filter">
@@ -266,7 +285,7 @@ export function PediatrieQcmPage() {
                             setResourceFilters((current) => event.target.checked
                               ? [...current, value]
                               : current.filter((filter) => filter !== value));
-                            setPage(1);
+                            setQuestionIndex(0);
                           }} />
                           <span>{label}</span>
                           <small>{value.startsWith('source:') ? 'Source' : 'Ressource'}</small>
@@ -275,7 +294,7 @@ export function PediatrieQcmPage() {
                       {!resourceOptions.length && <p className="muted">Aucune source ou ressource dans ce périmètre.</p>}
                     </div>
                   </details>
-                  {resourceFilters.length > 0 && <button className="pediatrie-qcm-clear-resources" type="button" onClick={() => { setResourceFilters([]); setPage(1); }}>Effacer</button>}
+                  {resourceFilters.length > 0 && <button className="pediatrie-qcm-clear-resources" type="button" onClick={() => { setResourceFilters([]); setQuestionIndex(0); }}>Effacer</button>}
                 </div>
               </div>
               <div className="pediatrie-qcm-toggle-row">
@@ -283,7 +302,7 @@ export function PediatrieQcmPage() {
                   <input type="checkbox" checked={unansweredOnly} onChange={(event) => {
                     setUnansweredOnly(event.target.checked);
                     if (event.target.checked) setIncorrectOnly(false);
-                    setPage(1);
+                    setQuestionIndex(0);
                   }} />
                   Non répondues
                 </label>
@@ -291,7 +310,7 @@ export function PediatrieQcmPage() {
                   <input type="checkbox" checked={incorrectOnly} onChange={(event) => {
                     setIncorrectOnly(event.target.checked);
                     if (event.target.checked) setUnansweredOnly(false);
-                    setPage(1);
+                    setQuestionIndex(0);
                   }} />
                   Réponses incorrectes
                 </label>
@@ -326,15 +345,34 @@ export function PediatrieQcmPage() {
               </div>
             </section>
 
-            {pageItems.length === 0 ? (
+            {visibleItems.length === 0 ? (
               <section className="panel pediatrie-qcm-empty" role="status">Aucune question ne correspond à ces filtres.</section>
             ) : (
-              <section className="pediatrie-qcm-list" aria-label="Questions de pédiatrie">
-                {pageItems.map(({ module, lecture, section, question }, index) => {
+              <>
+                <nav className="panel pediatrie-qcm-question-nav" aria-label="Choisir une question">
+                  <p className="field-label">Questions filtrées · {visibleItems.length}</p>
+                  <div className="pediatrie-qcm-question-nav-grid">
+                    {visibleItems.map(({ question }, index) => {
+                      const result = progress[question.id];
+                      const stateClass = result ? (result.correct ? 'is-correct' : 'is-incorrect') : '';
+                      return <button
+                        key={question.id}
+                        type="button"
+                        className={`pediatrie-qcm-number${index === currentQuestionIndex ? ' is-current' : ''}${stateClass ? ` ${stateClass}` : ''}`}
+                        aria-label={`Question ${index + 1}${result ? (result.correct ? ', juste' : ', incorrecte') : ', non répondue'}`}
+                        aria-current={index === currentQuestionIndex ? 'step' : undefined}
+                        onClick={() => setQuestionIndex(index)}
+                      >{index + 1}</button>;
+                    })}
+                  </div>
+                </nav>
+                <section className="pediatrie-qcm-list" aria-label="Question de pédiatrie">
+                {[currentItem].map(({ module, lecture, section, question }) => {
                   const saved = progress[question.id];
                   const selected = saved?.selected ?? selections[question.id] ?? [];
-                  const canGrade = question.correctAnswers.length > 0 &&
-                    question.correctAnswers.every((answer) => answer in question.options);
+                  const correctAnswers = answerOverrides[question.id] ?? question.correctAnswers;
+                  const eliminated = eliminatedOptions[question.id] ?? [];
+                  const canGrade = correctAnswers.length > 0 && correctAnswers.every((answer) => answer in question.options);
                   return (
                     <article className="card pediatrie-qcm-question" key={question.id}>
                       <div className="pediatrie-qcm-question-header">
@@ -346,10 +384,19 @@ export function PediatrieQcmPage() {
                           </p>
                         </div>
                         <div className="pediatrie-qcm-question-badges">
-                          <span className="pill">{(currentPage - 1) * PAGE_SIZE + index + 1} / {visibleItems.length}</span>
+                          <span className="pill">{currentQuestionIndex + 1} / {visibleItems.length}</span>
                           <span className={question.answerVerified && canGrade ? 'pediatrie-qcm-correction-badge' : 'pediatrie-qcm-correction-badge is-unverified'}>
-                            {getCorrectionLabel(question)}
+                            {answerOverrides[question.id] ? 'Modifié' : getCorrectionLabel(question)}
                           </span>
+                          <div className="pediatrie-qcm-card-actions">
+                            <QcmQuestionActions id={question.id} label={`Question ${currentQuestionIndex + 1}`} fullText={[question.context, question.question, ...Object.entries(question.options).map(([letter, value]) => `${letter}. ${value}`)].filter(Boolean).join('\n')} options={Object.entries(question.options).map(([letter, text]) => ({ t: `${letter}. ${text}`, ok: correctAnswers.includes(letter) }))} onSaveKey={(updated) => {
+                              const next = { ...answerOverrides, [question.id]: updated.flatMap((option, index) => option.ok ? [Object.keys(question.options)[index]] : []) };
+                              setAnswerOverrides(next);
+                              try { window.localStorage.setItem('residanat:pediatrie-qcm-key-overrides:v1', JSON.stringify(next)); } catch { /* local storage may be unavailable */ }
+                              restartQuestion(question.id);
+                            }} />
+                            <CardNoteControl relation={`quiz:pediatrie.${question.id}`} label={question.subject || `Question ${currentQuestionIndex + 1}`} question={question.question} answer={correctAnswers.map((letter) => `${letter}. ${question.options[letter] ?? ''}`).join('\n')} />
+                          </div>
                         </div>
                       </div>
                       {question.subject && <p className="pediatrie-qcm-subject">{question.subject}</p>}
@@ -359,17 +406,19 @@ export function PediatrieQcmPage() {
                         <legend className="sr-only">Sélectionnez toutes les réponses correctes</legend>
                         {Object.entries(question.options).map(([letter, text]) => {
                           const isSelected = selected.includes(letter);
-                          const isCorrect = question.correctAnswers.includes(letter);
+                          const isEliminated = eliminated.includes(letter);
+                          const isCorrect = correctAnswers.includes(letter);
                           const optionClass = saved && isCorrect
                             ? 'option-correct'
                             : saved && isSelected && !isCorrect
                               ? 'option-incorrect'
                               : '';
                           return (
-                            <label className={`option-row ${optionClass}`} key={letter}>
+                            <label className={`option-row pediatrie-qcm-option-row ${optionClass}${isEliminated ? ' is-eliminated' : ''}`} key={letter}>
                               <input
                                 type="checkbox"
-                                checked={isSelected}
+                                checked={isSelected && !isEliminated}
+                                disabled={saved !== undefined || isEliminated || !canGrade}
                                 onChange={() => setSelections((current) => {
                                   const currentSelected = current[question.id] ?? [];
                                   const next = currentSelected.includes(letter)
@@ -379,9 +428,17 @@ export function PediatrieQcmPage() {
                                 })}
                               />
                               <span className="pediatrie-qcm-option-letter">{letter}.</span>
-                              <span>{text}</span>
+                              <span className="pediatrie-qcm-option-text">{text}</span>
                               {saved && isCorrect && <strong className="correct-mark" aria-label="Bonne réponse">✓</strong>}
                               {saved && isSelected && !isCorrect && <strong className="incorrect-mark" aria-label="Réponse incorrecte">×</strong>}
+                              <button className="pediatrie-qcm-eliminate" type="button" disabled={saved !== undefined || !canGrade} aria-label={`${isEliminated ? 'Restaurer' : 'Éliminer'} la proposition ${letter}`} title={saved !== undefined ? 'Indisponible après vérification' : isEliminated ? 'Restaurer cette proposition' : 'Éliminer cette proposition'} onClick={(event) => {
+                                event.preventDefault();
+                                const nextValues = isEliminated ? eliminated.filter((value) => value !== letter) : [...eliminated, letter];
+                                const next = { ...eliminatedOptions, [question.id]: nextValues };
+                                setEliminatedOptions(next);
+                                try { window.localStorage.setItem('residanat:pediatrie-qcm-eliminated:v1', JSON.stringify(next)); } catch { /* local storage may be unavailable */ }
+                                if (!isEliminated) setSelections((current) => ({ ...current, [question.id]: (current[question.id] ?? []).filter((value) => value !== letter) }));
+                              }}>{isEliminated ? '✕' : '○'}</button>
                             </label>
                           );
                         })}
@@ -400,7 +457,7 @@ export function PediatrieQcmPage() {
                           className="btn"
                           type="button"
                           disabled={!selected.length}
-                          onClick={() => verifyAnswer({ module, lecture, section, question })}
+                          onClick={() => verifyAnswer({ module, lecture, section, question: { ...question, correctAnswers } })}
                         >
                           Vérifier
                         </button>
@@ -423,35 +480,15 @@ export function PediatrieQcmPage() {
                     </article>
                   );
                 })}
-              </section>
+                </section>
+                <nav className="pediatrie-qcm-pagination" aria-label="Navigation des questions">
+                  <button className="btn ghost" type="button" disabled={currentQuestionIndex === 0} onClick={() => setQuestionIndex(currentQuestionIndex - 1)}>Précédente</button>
+                  <span>Question {currentQuestionIndex + 1} sur {visibleItems.length}</span>
+                  <button className="btn ghost" type="button" disabled={currentQuestionIndex >= visibleItems.length - 1} onClick={() => setQuestionIndex(currentQuestionIndex + 1)}>Suivante</button>
+                </nav>
+              </>
             )}
 
-            {pageCount > 1 && (
-              <nav className="pediatrie-qcm-pagination" aria-label="Pages de questions">
-                <button className="btn ghost" type="button" disabled={currentPage === 1} onClick={() => setPage(currentPage - 1)}>Précédent</button>
-                <span>Page {currentPage} sur {pageCount}</span>
-                <button className="btn ghost" type="button" disabled={currentPage === pageCount} onClick={() => setPage(currentPage + 1)}>Suivant</button>
-              </nav>
-            )}
-
-            <details className="panel pediatrie-qcm-resource-catalog">
-              <summary>Consulter les ressources de la banque · {database.resources.length}</summary>
-              <div className="pediatrie-qcm-resource-grid">
-                {database.resources.map((resource, index) => (
-                  <article className="pediatrie-qcm-resource-card" key={`${resource.id}-${index}`}>
-                    <p className="eyebrow">{resource.type ?? 'Ressource'}</p>
-                    <h3>{resource.title}</h3>
-                    {(resource.authors || resource.publisher || resource.date) && (
-                      <p className="muted">
-                        {[resource.authors, resource.publisher, resource.date].filter(Boolean).join(' · ')}
-                      </p>
-                    )}
-                    {resource.file && <p className="muted">Fichier : {resource.file}</p>}
-                    {resource.note && <p className="pediatrie-qcm-resource-note">{resource.note}</p>}
-                  </article>
-                ))}
-              </div>
-            </details>
           </>
         )}
       </main>

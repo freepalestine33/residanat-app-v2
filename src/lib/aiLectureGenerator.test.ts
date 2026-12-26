@@ -1,12 +1,15 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
   extractJsonFromAiResponse,
+  generateLecture,
   generateLectureWithGroq,
   sanitizeLecturePayload,
   fitGroqRequest,
   GROQ_ON_DEMAND_TPM,
   MEDICAL_AI_PROMPT_TEMPLATE,
   splitSource,
+  mergePediatricCards,
+  findUncoveredPropositions,
 } from './aiLectureGenerator';
 
 afterEach(() => {
@@ -15,6 +18,88 @@ afterEach(() => {
 });
 
 describe('aiLectureGenerator', () => {
+  describe('pediatric QCM-bank generation', () => {
+    const bank = {
+      title: 'Banque QCM',
+      version: '1',
+      modules: [{
+        id: 'neonatalogie',
+        title: 'Néonatalogie',
+        lectures: [{
+          id: 'infection-neonatale',
+          title: 'Infection néonatale',
+          sections: [{
+            id: 'series-a',
+            title: 'Série A',
+            sourceId: 'source-a',
+            sourceLabel: 'Annales',
+            questions: [{
+              id: 'qcm-1',
+              subject: 'Infection néonatale',
+              question: 'Quel signe faut-il retenir ?',
+              context: '',
+              options: { A: 'Signe A', B: 'Signe B' },
+              correctAnswers: ['B'],
+              answerStatus: 'source',
+              answerVerified: true,
+              explanation: '',
+              sources: [{ id: 'source-a', label: 'Annales' }],
+              resources: [],
+            }],
+          }],
+        }],
+      }],
+      resources: [],
+    };
+
+    it('generates directly from matching bank questions without a PDF or pasted text', async () => {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(JSON.stringify(bank), { status: 200 }))
+        .mockResolvedValueOnce(new Response(JSON.stringify({
+          choices: [{
+            finish_reason: 'stop',
+            message: { content: JSON.stringify({
+              keys: ['Signe à retenir'],
+              cards: [{ id: 'c1', q: 'Quel signe ?', a: 'Signe B.' }],
+              quiz: [],
+              vf: [],
+            }) },
+          }],
+        }), { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+
+      const result = await generateLecture({
+        id: 'infection_neonatale',
+        name: 'Infection néonatale',
+        qcmTopic: 'NÉONATALOGIE',
+        text: '',
+        usePediatrieQcmBank: true,
+      }, { provider: 'groq', apiKey: 'test-key' });
+
+      expect(result.qcmQuestionsIncluded).toBe(1);
+      expect(result.lecture.quiz).toEqual([]);
+      expect(result.lecture.vf).toEqual([]);
+      const request = JSON.parse(fetchMock.mock.calls[1][1].body);
+      expect(request.messages[1].content).toContain('Quel signe faut-il retenir ?');
+      expect(request.messages[1].content).toContain('Corrigé: B');
+    });
+
+    it('does not call the model when there are no matching QCMs and no source text', async () => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ ...bank, modules: [] }), { status: 200 }),
+      ));
+
+      await expect(generateLecture({
+        id: 'cours_vide',
+        name: 'Cours absent',
+        text: '',
+        usePediatrieQcmBank: true,
+      }, { provider: 'groq', apiKey: 'test-key' })).rejects.toThrow('aucun QCM pédiatrique correspondant');
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('extractJsonFromAiResponse', () => {
     it('extracts clean JSON from raw text', () => {
       const raw = '{"schema": 1, "id": "test"}';
@@ -245,5 +330,111 @@ describe('aiLectureGenerator', () => {
       expect(result.lecture.cards[0].a).toBe('Le point extrait du cours.');
       expect(progress.filter((message) => message.includes('reprendra automatiquement'))).toHaveLength(3);
     });
+  });
+
+  describe('pediatric card consolidation', () => {
+    it('merges six short cards on one topic and preserves all numbers', () => {
+      const cards = [
+        ['risque', '2 facteurs'], ['âge', '3 jours'], ['seuil', '5 mg/L'],
+        ['dose', '7 mg/kg'], ['exception', '8 heures'], ['piège', '9 signes'],
+      ].map(([q, a], i) => ({ id: `c${i}`, type: 'basic' as const, topic: 'Infection néonatale', q, a }));
+      const result = mergePediatricCards(cards);
+      expect(result).toHaveLength(1);
+      for (const n of ['2', '3', '5', '7', '8', '9']) expect(result[0].a).toContain(n);
+      console.log(`BEFORE ${JSON.stringify(cards.map(({ q, a }) => ({ q, a })))}\nAFTER ${JSON.stringify(result.map(({ q, a }) => ({ q, a })))}`);
+    });
+
+    it('keeps six aspects on one topic as six cards and cleans option bullets', () => {
+      const aspects = ['définition', 'épidémiologie', 'clinique', 'examens', 'traitement', 'surveillance'];
+      const cards = aspects.map((aspect, i) => ({ id: `c${i}`, type: 'basic' as const,
+        topic: `Ictère néonatal : ${aspect}`, q: `Ictère néonatal : ${aspect} ?`,
+        a: i === 0 ? 'C. Proposition incorrecte\n• Critère retenu' : `Fait ${aspect}` }));
+      const result = mergePediatricCards(cards);
+      expect(result).toHaveLength(6);
+      expect(result[0].a).not.toContain('C.');
+      expect(result[0].a).toContain('Critère retenu');
+    });
+
+    it('keeps a 41-QCM mock in the requested 30–50 card range', () => {
+      const aspects = ['définition', 'épidémiologie', 'facteurs de risque', 'physiopathologie', 'clinique', 'examens', 'diagnostic différentiel', 'traitement', 'surveillance', 'complications', 'pronostic', 'prévention', 'pièges'];
+      const cards = Array.from({ length: 41 }, (_, i) => {
+        const aspect = aspects[i % aspects.length];
+        const topic = ['Ictère néonatal', 'Infection néonatale', 'Sepsis néonatal'][i % 3];
+        return { id: `c${i}`, type: 'basic' as const, topic: `${topic} : ${aspect}`, q: `${topic} : ${aspect} ?`, a: `Critère distinct ${i}` };
+      });
+      const result = mergePediatricCards(cards);
+      expect(result.length).toBeGreaterThanOrEqual(30);
+      expect(result.length).toBeLessThanOrEqual(50);
+    });
+
+    it.each([
+      { topic: 'Infection néonatale : facteurs de risque', bullets: ['Prématurité à 34 SA', 'Rupture des membranes >18 h', 'Fièvre maternelle à 38 °C', 'Colonisation B streptocoque'] },
+      { topic: 'Infection néonatale : diagnostic', bullets: ['Hémoculture avant antibiothérapie', 'CRP >10 mg/L', 'NFS à 12 h de vie', 'Ponction lombaire si signes neurologiques'] },
+      { topic: 'Infection néonatale : traitement', bullets: ['Ampicilline 100 mg/kg/j', 'Gentamicine 5 mg/kg/j', 'Durée 7 jours si bactériémie', 'Adapter aux résultats microbiologiques'] },
+      { topic: 'Infection néonatale : pièges', bullets: ['Absence de fièvre n’exclut pas le diagnostic', 'Traitement immédiat si choc', 'Prélèvements avant la 1re dose', 'Réévaluer à 48 h'] },
+    ])('keeps every numeric fact while merging $topic', ({ topic, bullets }) => {
+      const cards = bullets.map((a, index) => ({ id: `before-${index}`, type: 'basic' as const, topic, q: `${topic} : point ${index + 1} ?`, a }));
+      const after = mergePediatricCards(cards);
+      expect(after).toHaveLength(1);
+      const numbers = [...new Set(bullets.flatMap((bullet) => bullet.match(/\d+(?:[.,]\d+)?/g) ?? []))];
+      for (const number of numbers) expect(after[0].a).toContain(number);
+      console.log(`BEFORE ${JSON.stringify(cards.map(({ q, a }) => ({ q, a })))}\nAFTER ${JSON.stringify(after.map(({ q, a }) => ({ q, a })))}`);
+    });
+  });
+
+  it('offers only propositions not already represented by generated cards', () => {
+    expect(findUncoveredPropositions('A. Infection présente\nB. Dose 10 mg/kg', [
+      { id: 'c1', type: 'basic', topic: 'Infection', q: 'Infection ?', a: 'Infection présente.' },
+    ])).toEqual(['B. Dose 10 mg/kg']);
+  });
+
+  it('resumes at the saved part and calls the mocked Groq client only for remaining work', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const text = `[topic]\n${'Information clinique répétée. '.repeat(200)}\n\n[topic]\n${'Autre information clinique répétée. '.repeat(200)}`;
+    const input = { id: 'resume_test', name: 'Test pédiatrie', text, usePediatrieQcmBank: true };
+    const existing = sanitizeLecturePayload({ cards: [{ id: 'c1', topic: 'Avant', q: 'Carte précédente ?', bullets: ['Fait conservé'] }], quiz: [], vf: [] }, input);
+    // Derive the same deterministic chunks used by generation, then checkpoint after part one.
+    const beforeAfter = (await import('./aiLectureGenerator')).groqPromptParts(input);
+    const fit = fitGroqRequest({ system: 'Tu es un expert en pédagogie médicale et en QCM de résidanat. Priorité aux pièges et aux notions qui tombent en examen. Tu réponds obligatoirement par un JSON valide.', ...beforeAfter, source: text });
+    const { packPediatricQcmSource } = await import('./pediatricGeneration');
+    const overhead = fit.estimatedInputTokens - Math.ceil(fit.source.length / 2.5);
+    const parts = packPediatricQcmSource(text, overhead, 2000, 6500);
+    expect(parts.length).toBeGreaterThan(1);
+    storage.set('lecture-progress:v2:resume_test', JSON.stringify({ parts, index: 1, lectures: [existing], auditPasses: 0 }));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ cards: [{ id: 'c1', topic: 'Suite', q: 'Suite ?', bullets: ['Fait après reprise'] }], quiz: [], vf: [] }) } }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await generateLectureWithGroq(input, { apiKey: 'mock-key' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.lecture.cards.map((card) => card.a)).toContain('Fait conservé');
+    expect(result.lecture.cards.map((card) => card.a)).toContain('Fait après reprise');
+    expect(result.resumedFromSavedParts).toBe(true);
+  });
+
+  it('ignores progress saved under the pre-merge-fix key', async () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const text = 'QCM 1. Information clinique concise.';
+    const input = { id: 'legacy_resume', name: 'Test pédiatrie', text, usePediatrieQcmBank: true };
+    const stale = sanitizeLecturePayload({ cards: [{ id: 'c1', topic: 'Ancienne fusion', q: 'Carte obsolète ?', bullets: ['Fait obsolète'] }] }, input);
+    const { groqPromptParts } = await import('./aiLectureGenerator');
+    const prompt = groqPromptParts(input);
+    const fit = fitGroqRequest({ system: 'Tu es un expert en pédagogie médicale.', ...prompt, source: text });
+    const { packPediatricQcmSource } = await import('./pediatricGeneration');
+    const parts = packPediatricQcmSource(text, fit.estimatedInputTokens - Math.ceil(fit.source.length / 2.5), 2000, 6500);
+    storage.set('lecture-progress:legacy_resume', JSON.stringify({ parts, index: 0, lectures: [stale] }));
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ cards: [{ id: 'c1', topic: 'Nouvelle', q: 'Carte ?', bullets: ['Fait neuf'] }], quiz: [], vf: [] }) } }] }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const result = await generateLectureWithGroq(input, { apiKey: 'mock-key' });
+    expect(result.resumedFromSavedParts).toBe(false);
+    expect(result.lecture.cards.map(card => card.a)).not.toContain('Fait obsolète');
   });
 });

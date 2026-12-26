@@ -14,6 +14,9 @@ export const ProgressPage: React.FC = () => {
   useEffect(() => {
     void loadStats();
     void loadErrors();
+    const refreshProgress = () => { void loadStats(); };
+    window.addEventListener('residanat:lecture-progress-updated', refreshProgress);
+    return () => window.removeEventListener('residanat:lecture-progress-updated', refreshProgress);
   }, [loadStats, loadErrors]);
 
   return (

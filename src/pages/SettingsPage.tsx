@@ -82,6 +82,8 @@ export function SettingsPage() {
         quizResults,
         notes: serializedNotes,
         userLectures,
+        customCards: await db.customCards.toArray(),
+        modules: await db.modules.toArray(),
         errors: JSON.parse(localStorage.getItem('sa_errors_v3') || '[]') as unknown,
         settings: JSON.parse(localStorage.getItem('sa_settings_v1') || '{}') as unknown,
         streak: localStorage.getItem('sa_streak'),
@@ -94,6 +96,56 @@ export function SettingsPage() {
       URL.revokeObjectURL(url);
     } catch (reason) {
       setExportError(reason instanceof Error ? reason.message : String(reason));
+    }
+  };
+
+  const importData = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    setExportError('');
+    setMessage('');
+    setBusy(true);
+    try {
+      const payload: unknown = JSON.parse(await file.text());
+      if (!payload || typeof payload !== 'object' || (payload as { version?: unknown }).version !== 1) {
+        throw new Error('Ce fichier de sauvegarde est invalide ou sa version n’est pas prise en charge.');
+      }
+      const data = payload as Record<string, unknown>;
+      const listKeys = ['cards', 'quizResults', 'notes', 'userLectures', 'customCards', 'modules'] as const;
+      for (const key of listKeys) {
+        if (data[key] !== undefined && !Array.isArray(data[key])) throw new Error(`La section « ${key} » est invalide.`);
+      }
+      const records = (key: typeof listKeys[number]) => (data[key] as Record<string, unknown>[] | undefined) ?? [];
+      const notes = records('notes').map((note) => {
+        const image = note.image;
+        const imageData = image && typeof image === 'object' ? image as Record<string, unknown> : null;
+        if (imageData && typeof imageData.base64 === 'string') {
+          const mime = typeof imageData.mime === 'string' ? imageData.mime : 'application/octet-stream';
+          const binary = atob(imageData.base64);
+          const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+          return { ...note, image: new Blob([bytes], { type: mime }) };
+        }
+        return note;
+      });
+      await db.transaction('rw', [db.cards, db.quizResults, db.notes, db.userLectures, db.customCards, db.modules], async () => {
+        await Promise.all([
+          db.cards.bulkPut(records('cards') as never[]),
+          db.quizResults.bulkPut(records('quizResults') as never[]),
+          db.notes.bulkPut(notes as never[]),
+          db.userLectures.bulkPut(records('userLectures') as never[]),
+          db.customCards.bulkPut(records('customCards') as never[]),
+          db.modules.bulkPut(records('modules') as never[]),
+        ]);
+      });
+      if (data.errors !== undefined) localStorage.setItem('sa_errors_v3', JSON.stringify(data.errors));
+      if (data.settings !== undefined) localStorage.setItem('sa_settings_v1', JSON.stringify(data.settings));
+      if (typeof data.streak === 'string') localStorage.setItem('sa_streak', data.streak);
+      setMessage('Sauvegarde importée sur cet appareil. Rechargez la page pour voir toutes les modifications.');
+    } catch (reason) {
+      setExportError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -161,26 +213,14 @@ export function SettingsPage() {
       <Header />
       <TabBar tabs={coreTabs} />
       <main className="wrap settings-wrap">
-        <section className="panel appearance-panel">
-          <div>
-            <p className="eyebrow">Apparence</p>
-            <h2>Votre thème</h2>
-            <p className="muted">Votre préférence est enregistrée sur cet appareil et synchronisée avec votre compte.</p>
-          </div>
-          <div className="theme-switch" role="group" aria-label="Thème de couleur">
-            <button type="button" className={theme === 'light' ? 'theme-choice active' : 'theme-choice'} aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Clair</button>
-            <button type="button" className={theme === 'dark' ? 'theme-choice active' : 'theme-choice'} aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Sombre</button>
-          </div>
-        </section>
-
+        <header className="settings-page-heading">
+          <p className="eyebrow">Préférences</p>
+          <h1>Paramètres</h1>
+          <p className="muted">Gérez votre compte, vos préférences et les données de révision de cet appareil.</p>
+        </header>
         <section className="panel settings-section">
-          <p className="eyebrow">Compte · synchronisation hors ligne</p>
-          <h2>Compte et synchronisation</h2>
-          {configured && user && (
-            <button className="btn ghost" type="button" disabled={busy || authLoading} onClick={() => void logOut()}>
-              {busy || authLoading ? 'Déconnexion…' : 'Se déconnecter'}
-            </button>
-          )}
+          <p className="eyebrow">Compte</p>
+          <h2>Votre compte</h2>
           {!configured && <p className="notice error">La connexion cloud n’est pas configurée. Renseignez l’URL Supabase et la clé anon dans l’environnement de déploiement.</p>}
           {configured && !user && (
             <form className="note-form" onSubmit={(event) => void sendLink(event)}>
@@ -239,7 +279,18 @@ export function SettingsPage() {
                 </form>
               )}
               {authSuccess && <p className="notice success" role="status">{authSuccess}</p>}
-              <p className="notice sync-detail" role="status">État de synchronisation : {status}{syncError ? ` · ${syncError}` : ''}</p>
+              <div className="settings-sync-card">
+                <div className="settings-sync-heading">
+                  <div>
+                    <p className="eyebrow">Synchronisation</p>
+                    <strong>{status}</strong>
+                  </div>
+                  <span className={`settings-sync-indicator${status === 'offline' ? ' is-offline' : ''}`} aria-hidden="true" />
+                </div>
+                <p className="muted">Gardez vos révisions à jour sur vos appareils. Les cours restent accessibles hors ligne.</p>
+                {syncError && <p className="notice error sync-detail" role="alert">{syncError}</p>}
+                <button className="btn" type="button" disabled={busy || status === 'offline'} onClick={() => void runSync()}>{busy ? 'Synchronisation…' : 'Synchroniser maintenant'}</button>
+              </div>
               {pendingSync !== null && pendingSync > 0 && (
                 <p className="notice" role="status">
                   {pendingSync} élément{pendingSync === 1 ? '' : 's'} en attente d’envoi sur cet appareil.
@@ -256,12 +307,21 @@ export function SettingsPage() {
                   </div>
                 </div>
               )}
-              <div className="btn-row">
-                <button className="btn" type="button" disabled={busy || status === 'offline'} onClick={() => void runSync()}>{busy ? 'Synchronisation…' : 'Synchroniser maintenant'}</button>
-              </div>
               {authError && <p className="notice error" role="alert">{authError}</p>}
             </>
           )}
+        </section>
+
+        <section className="panel appearance-panel">
+          <div>
+            <p className="eyebrow">Apparence</p>
+            <h2>Votre thème</h2>
+            <p className="muted">Votre préférence est enregistrée sur cet appareil et synchronisée avec votre compte.</p>
+          </div>
+          <div className="theme-switch" role="group" aria-label="Thème de couleur">
+            <button type="button" className={theme === 'light' ? 'theme-choice active' : 'theme-choice'} aria-pressed={theme === 'light'} onClick={() => setTheme('light')}>Clair</button>
+            <button type="button" className={theme === 'dark' ? 'theme-choice active' : 'theme-choice'} aria-pressed={theme === 'dark'} onClick={() => setTheme('dark')}>Sombre</button>
+          </div>
         </section>
 
         <section className="panel settings-section">
@@ -273,12 +333,25 @@ export function SettingsPage() {
           )}
           <div className="btn-row">
             <button className="btn ghost" type="button" onClick={() => void exportData()}>Exporter une sauvegarde JSON</button>
+            <label className="btn ghost" htmlFor="backup-import">Importer une sauvegarde JSON</label>
+            <input id="backup-import" type="file" accept=".json,application/json" onChange={(event) => void importData(event)} disabled={busy} style={{ display: 'none' }} />
             <button className="btn ghost" type="button" disabled={busy} onClick={() => void clearLocalData()}>{confirmClear ? 'Confirmer l’effacement local' : 'Effacer les données locales'}</button>
             {confirmClear && <button className="btn ghost" type="button" onClick={() => setConfirmClear(false)}>Annuler</button>}
           </div>
           {exportError && <p className="notice error" role="alert">{exportError}</p>}
           {message && <p className="notice success" role="status">{message}</p>}
         </section>
+        {configured && user && (
+          <section className="panel settings-logout-panel" aria-label="Session du compte">
+            <div>
+              <p className="eyebrow">Session</p>
+              <p className="muted">Connecté en tant que {user.email}</p>
+            </div>
+            <button className="btn settings-logout" type="button" disabled={busy || authLoading} onClick={() => void logOut()}>
+              {busy || authLoading ? 'Déconnexion…' : 'Se déconnecter'}
+            </button>
+          </section>
+        )}
       </main>
     </>
   );

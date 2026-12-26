@@ -78,11 +78,23 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
   const [qcmQuestionCount, setQcmQuestionCount] = useState<number | null>(null);
   const [previewTab, setPreviewTab] = useState<TabType>('overview');
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const [resumeNotice, setResumeNotice] = useState<{ id: string; next: number; total: number } | null>(null);
 
   // Load the saved Groq API key when the modal opens.
   useEffect(() => {
     setApiKey(localStorage.getItem('sa_groq_api_key') || '');
   }, []);
+
+  useEffect(() => {
+    if (!isOpen || selectedModuleId !== PEDIATRIE_MODULE_ID || !customName.trim()) { setResumeNotice(null); return; }
+    const key = `lecture-resume-id:${selectedModuleId}:${customName.trim().toLocaleLowerCase('fr')}`;
+    const id = localStorage.getItem(key);
+    if (!id) { setResumeNotice(null); return; }
+    try {
+      const saved = JSON.parse(localStorage.getItem(`lecture-progress:v2:${id}`) || 'null');
+      setResumeNotice(saved ? { id, next: Math.min(saved.index + 1, saved.parts.length), total: saved.parts.length } : null);
+    } catch { setResumeNotice(null); }
+  }, [isOpen, selectedModuleId, customName]);
 
   // Keep the requested destination in sync when reopened from a library section.
   useEffect(() => {
@@ -219,7 +231,8 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
     setSaveSuccess(false);
 
     const pastedText = manualText.trim();
-    if (!selectedFile && !pastedText) {
+    const usesPediatrieQcmBank = isPediatrieTarget;
+    if (!usesPediatrieQcmBank && !selectedFile && !pastedText) {
       setError('Veuillez sélectionner un fichier PDF ou coller le texte de votre cours / QCM.');
       return;
     }
@@ -238,6 +251,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
       localStorage.setItem('sa_groq_api_key', apiKey.trim());
     }
 
+    let generationResumeId: string | null = null;
     try {
       setLoading(true);
       setActiveStep(1);
@@ -245,8 +259,10 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
 
       // Step 1: Extract text
       let textContent = '';
-      const preferPastedText = (useManualText || !selectedFile) && pastedText.length > 0;
-      if (preferPastedText) {
+      const preferPastedText = !usesPediatrieQcmBank && (useManualText || !selectedFile) && pastedText.length > 0;
+      if (usesPediatrieQcmBank) {
+        setStepMessage('Chargement de la banque QCM de pédiatrie…');
+      } else if (preferPastedText) {
         textContent = pastedText;
         setStepMessage('Texte récupéré avec succès...');
       } else if (selectedFile) {
@@ -259,12 +275,16 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
       setActiveStep(2);
       setStepMessage(`Génération avec Groq (${model})...`);
 
+      const resumeKey = `lecture-resume-id:${selectedModuleId}:${resolvedName.toLocaleLowerCase('fr')}`;
+      const id = usesPediatrieQcmBank ? (localStorage.getItem(resumeKey) || createGeneratedLectureId()) : createGeneratedLectureId();
+      generationResumeId = usesPediatrieQcmBank ? id : null;
+      if (usesPediatrieQcmBank) localStorage.setItem(resumeKey, id);
       const input: GenerateLectureInput = {
         text: textContent,
-        id: createGeneratedLectureId(),
+        id,
         name: resolvedName,
         qcmTopic: selectedSubfolder,
-        usePediatrieQcmBank: selectedModuleId === PEDIATRIE_MODULE_ID,
+        usePediatrieQcmBank: usesPediatrieQcmBank,
       };
 
       const result = await generateLecture(input, {
@@ -282,12 +302,25 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
         moduleId: selectedModuleId,
         ...(selectedSubfolder ? { subfolder: selectedSubfolder } : {}),
       });
-      setGeneratedPdfFile(preferPastedText ? null : selectedFile);
+      setStepMessage(result.resumedFromSavedParts
+        ? 'Génération terminée avec succès — reprise à partir des passages enregistrés.'
+        : 'Génération terminée avec succès — démarrée depuis le début.');
+      if (usesPediatrieQcmBank) {
+        localStorage.removeItem(resumeKey);
+        localStorage.removeItem(`lecture-progress:v2:${id}`);
+        setResumeNotice(null);
+      }
+      setGeneratedPdfFile(preferPastedText || usesPediatrieQcmBank ? null : selectedFile);
       setWarnings(result.warnings);
       setQcmQuestionCount(result.qcmQuestionsIncluded ?? null);
-      setStepMessage('Génération terminée avec succès !');
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+      if (generationResumeId) {
+        try {
+          const saved = JSON.parse(localStorage.getItem(`lecture-progress:v2:${generationResumeId}`) || 'null');
+          setResumeNotice(saved ? { id: generationResumeId, next: Math.min(saved.index + 1, saved.parts.length), total: saved.parts.length } : null);
+        } catch { setResumeNotice(null); }
+      }
     } finally {
       setLoading(false);
     }
@@ -598,7 +631,9 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                 </a>
               </div>
               <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--green)' }}>
-                Le quota gratuit limite chaque requête à 8 000 jetons, réponse comprise : un PDF long est envoyé en plusieurs parties.
+                {isPediatrieTarget
+                  ? 'Les QCM réels du chapitre sélectionné servent de source ; les réponses restent limitées aux notions présentes dans la banque.'
+                  : 'Le quota gratuit limite chaque requête à 8 000 jetons, réponse comprise : un PDF long est envoyé en plusieurs parties.'}
               </p>
             </div>
 
@@ -610,7 +645,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                   <div>
                     <strong>
                       {activeStep}/3 · {activeStep === 1
-                        ? 'Lecture du document…'
+                        ? isPediatrieTarget ? 'Chargement de la banque QCM…' : 'Lecture du document…'
                         : 'Analyse avec Groq…'}
                     </strong>
                     <p>{stepMessage}</p>
@@ -682,6 +717,14 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
             </div>
 
             {/* Document Source: PDF or Text */}
+            {isPediatrieTarget ? (
+              <div className="ai-lecture-source">
+                <span className="field-label">Source du cours</span>
+                <p className="muted" style={{ margin: '0.4rem 0 0', fontSize: '0.85rem' }}>
+                  Les cartes seront générées à partir des QCM réels de la banque intégrée pour ce chapitre. Aucun PDF ni texte à fournir.
+                </p>
+              </div>
+            ) : (
             <div className="ai-lecture-source">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
                 <span className="field-label" style={{ margin: 0 }}>Source du document</span>
@@ -775,6 +818,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                 </div>
               )}
             </div>
+            )}
 
             {/* Mode & AI Key Config */}
             <div className="ai-lecture-fields ai-lecture-fields--two">
@@ -831,6 +875,16 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
               <span className="muted" style={{ fontSize: '0.8rem' }}>
                 Génération avec Groq.
               </span>
+              {resumeNotice && isPediatrieTarget && !loading && (
+                <div role="status" style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+                  <span>Reprendre à la partie {resumeNotice.next}/{resumeNotice.total}</span>
+                  <button type="button" className="btn ghost btn-sm" onClick={() => {
+                    localStorage.removeItem(`lecture-progress:v2:${resumeNotice.id}`);
+                    localStorage.removeItem(`lecture-resume-id:${selectedModuleId}:${customName.trim().toLocaleLowerCase('fr')}`);
+                    setResumeNotice(null);
+                  }}>Repartir de zéro</button>
+                </div>
+              )}
               <div style={{ display: 'flex', gap: '0.75rem' }}>
                 <button type="button" className="btn ghost" onClick={onClose} disabled={loading}>
                   Annuler
@@ -850,7 +904,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                   ) : (
                     <>
                       <BrainCircuit size={16} />
-                      Générer le cours interactif
+                      {resumeNotice ? 'Reprendre la génération' : 'Générer le cours interactif'}
                     </>
                   )}
                 </button>

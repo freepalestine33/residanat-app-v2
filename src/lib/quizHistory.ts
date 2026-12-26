@@ -90,6 +90,7 @@ export async function saveQuizResult(
     updated_at: new Date(updatedAt).toISOString(),
     deleted_at: null,
   });
+  window.dispatchEvent(new Event('residanat:lecture-progress-updated'));
   return result;
 }
 

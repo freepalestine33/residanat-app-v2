@@ -9,11 +9,22 @@ export function isCustomModuleComplete(lectureProgress: readonly number[]): bool
 
 export function lectureCompletionPercent(
   lecture: LectureCompletionCounts,
-  reviewedCards: number,
-  _results: QuizResult[],
+  reachedCards: number,
+  results: QuizResult[],
 ): number {
-  if (lecture.cards === 0) return 0;
-  const completedCards = Math.min(lecture.cards, Math.max(0, reviewedCards));
-  const roundedPercent = Math.round((completedCards / lecture.cards) * 100);
-  return completedCards < lecture.cards ? Math.min(roundedPercent, 99) : 100;
+  const total = lecture.cards + lecture.quiz + lecture.vf;
+  if (total === 0) return 0;
+  const completedCards = Math.min(lecture.cards, Math.max(0, reachedCards));
+  const latest = new Map<string, QuizResult>();
+  for (const result of results) {
+    if (result.lectureId !== lecture.id) continue;
+    const kind = result.details.kind;
+    if (kind !== 'quiz' && kind !== 'vf') continue;
+    const key = `${kind}:${result.questionId}`;
+    const previous = latest.get(key);
+    if (!previous || result.updatedAt >= previous.updatedAt) latest.set(key, result);
+  }
+  const correctQuestions = [...latest.values()].filter((result) => result.details.correct === true).length;
+  const completed = Math.min(total, completedCards + correctQuestions);
+  return completed >= total ? 100 : Math.min(99, Math.round((completed / total) * 100));
 }

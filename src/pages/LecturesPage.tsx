@@ -11,6 +11,7 @@ import { getPediatrieQcmHref } from '../data/pediatrieQcm';
 import { otrProgramme } from '../data/otrProgramme';
 import { isCustomModuleComplete, lectureCompletionPercent } from '../lib/lectureCompletion';
 import { reviewedCountByLecture } from '../lib/srs';
+import { readLecturePositions } from '../lib/lectureProgress';
 import { loadAllLectures } from '../data/lectures';
 import { deleteUserLecture } from '../lib/userLectureActions';
 import { createUserModule, moveUserLecture, normalizeModuleName } from '../lib/userModules';
@@ -94,6 +95,8 @@ export const LecturesPage: React.FC = () => {
   const [interactiveOnly, setInteractiveOnly] = useState(false);
   const [isAiModalOpen, setIsAiModalOpen] = useState(false);
   const [reviewedByLecture, setReviewedByLecture] = useState<Map<string, number>>(new Map());
+  const [quizResults, setQuizResults] = useState<import('../db/db').QuizResult[]>([]);
+  const [cardPositions, setCardPositions] = useState<Record<string, number>>({});
   const [deletingLectureId, setDeletingLectureId] = useState<string | null>(null);
   const [movingLectureId, setMovingLectureId] = useState<string | null>(null);
   const [moduleName, setModuleName] = useState('');
@@ -228,9 +231,11 @@ export const LecturesPage: React.FC = () => {
             validGids.set(`${lecture.id}.${card.id}`, lecture.id);
           }
         }
-        const counts = await reviewedCountByLecture(validGids);
+        const [counts, results] = await Promise.all([reviewedCountByLecture(validGids), db.quizResults.toArray()]);
         if (!active) return;
         setReviewedByLecture(counts);
+        setQuizResults(results);
+        setCardPositions(readLecturePositions());
       })
       .catch((reason: unknown) => {
         console.error('Could not load course completion progress.', reason);
@@ -238,10 +243,19 @@ export const LecturesPage: React.FC = () => {
     return () => { active = false; };
   }, [lectures]);
 
+  useEffect(() => {
+    const refresh = async () => {
+      setCardPositions(readLecturePositions());
+      try { setQuizResults(await db.quizResults.toArray()); } catch (reason) { console.error('Could not load quiz completion progress.', reason); }
+    };
+    window.addEventListener('residanat:lecture-progress-updated', refresh);
+    return () => window.removeEventListener('residanat:lecture-progress-updated', refresh);
+  }, []);
+
   const progressPercent = (lecture: LectureMeta) => lectureCompletionPercent(
     lecture,
-    reviewedByLecture.get(lecture.id) ?? 0,
-    [],
+    Math.max(reviewedByLecture.get(lecture.id) ?? 0, (cardPositions[lecture.id] ?? -1) + 1),
+    quizResults,
   );
   const moduleIsComplete = (moduleId: string) => {
     const moduleLectures = lectures.filter((lecture) => lecture.isUserCreated && lecture.moduleId === moduleId);
@@ -373,7 +387,9 @@ export const LecturesPage: React.FC = () => {
                 setIsAiModalOpen(true);
               }}
             >
-              <BrainCircuit size={16} /> Générer un cours par IA (PDF)
+              <BrainCircuit size={16} /> {selectedModuleId === PEDIATRIE_MODULE_ID
+                ? 'Générer un cours depuis les QCM'
+                : 'Générer un cours par IA (PDF)'}
             </button>
             <label className="library-search" style={{ margin: 0 }}>
               <Search size={17} aria-hidden="true" />

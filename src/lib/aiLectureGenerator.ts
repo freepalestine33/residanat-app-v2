@@ -1,6 +1,7 @@
 import { LectureSchema, type Lecture } from './schema';
 import { fetchQcmExamContext } from './qcmBank';
 import { loadPediatrieQcmContext } from '../data/pediatrieQcm';
+import { packPediatricQcmSource } from './pediatricGeneration';
 
 export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'openai';
 
@@ -28,6 +29,7 @@ export interface GenerateLectureResult {
   lecture: Lecture;
   warnings: string[];
   qcmQuestionsIncluded?: number;
+  resumedFromSavedParts?: boolean;
 }
 
 export const MEDICAL_AI_PROMPT_TEMPLATE = `Tu es un expert en pédagogie médicale et en QCM de résidanat (programme officiel ECN, en français).
@@ -127,7 +129,7 @@ Retourne STRICTEMENT et UNIQUEMENT un objet JSON valide conforme à la structure
   ]
 }`;
 
-const PEDIATRIE_QCM_BANK_INSTRUCTION = `RÈGLE PRIORITAIRE PÉDIATRIE — ces consignes remplacent les règles précédentes qui demandent de générer des quiz ou des vrai/faux. Une banque de QCM réels est déjà intégrée à l’application :
+export const PEDIATRIE_QCM_BANK_INSTRUCTION = `RÈGLE PRIORITAIRE PÉDIATRIE — ces consignes remplacent les règles précédentes qui demandent de générer des quiz ou des vrai/faux. Une banque de QCM réels est déjà intégrée à l’application :
 - Produis uniquement les "keys" et les "cards" à partir du document fourni.
 - N’invente, ne reformule et n’extrais aucun QCM ni aucune affirmation vrai/faux.
 - Retourne obligatoirement "quiz": [] et "vf": [].
@@ -139,7 +141,7 @@ const PEDIATRIE_QCM_BANK_INSTRUCTION = `RÈGLE PRIORITAIRE PÉDIATRIE — ces co
 
 function getPromptTemplate(input: GenerateLectureInput): string {
   return input.usePediatrieQcmBank
-    ? `${MEDICAL_AI_PROMPT_TEMPLATE}\n\n${PEDIATRIE_QCM_BANK_INSTRUCTION}`
+    ? `Tu transformes une banque de QCM pédiatriques en cartes de révision, en français. Source seulement, aucune invention. Une carte par sujet/entité, question générale, 1 à 6 bullets (8 si dense). Préserve tous les nombres, âges, seuils, doses, exceptions et pièges. Réutilise les topics fournis quand ils conviennent. JSON strict: {"schema":1,"id":"...","name":"...","keys":[],"contrasts":[],"cards":[{"id":"c1","topic":"...","q":"... ?","bullets":["..."]}],"quiz":[],"vf":[]}\n\n${PEDIATRIE_QCM_BANK_INSTRUCTION}`
     : MEDICAL_AI_PROMPT_TEMPLATE;
 }
 
@@ -162,7 +164,9 @@ export function sanitizeLecturePayload(raw: any, input: GenerateLectureInput): L
     id: typeof c.id === 'string' && c.id.trim() ? c.id.trim() : `c${index + 1}`,
     type: c.type === 'contrast' ? ('contrast' as const) : ('basic' as const),
     q: typeof c.q === 'string' ? c.q.trim() : `Question ${index + 1}`,
-    a: typeof c.a === 'string' ? c.a.trim() : '',
+    a: Array.isArray(c.bullets) ? c.bullets.filter((x: unknown) => typeof x === 'string').join('\n• ')
+      : typeof c.a === 'string' ? c.a.trim() : '',
+    ...(typeof c.topic === 'string' && c.topic.trim() ? { topic: c.topic.trim() } : {}),
     ...(c.src ? { src: String(c.src).trim() } : {}),
     ...(typeof c.freq === 'number' ? { freq: c.freq } : {}),
   })).filter((c: any) => c.q && c.a);
@@ -172,7 +176,7 @@ export function sanitizeLecturePayload(raw: any, input: GenerateLectureInput): L
     cards.push({
       id: 'c1',
       type: 'basic' as const,
-      q: `Quels sont les points essentiels de : ${name} ?`,
+      q: `${name} : notions à revoir ?`,
       a: Array.isArray(raw.keys) && raw.keys.length
         ? raw.keys.join('\n• ')
         : 'Revoir l’ensemble des notions clés du cours.',
@@ -403,15 +407,19 @@ export function fitGroqRequest(args: {
   source: string;
 }): GroqRequestFit {
   const safety = 500;
-  const desiredMaxTokens = 3200;
+  // Pediatric cards need a much smaller completion than the generic lecture
+  // schema. Reserve that response first, then give the source the remainder.
+  const pediatric = args.after.includes('cartes demandés');
+  const desiredMaxTokens = pediatric ? 1100 : 3200;
+  const totalBudget = pediatric ? 6500 : GROQ_ON_DEMAND_TPM;
   const minimumMaxTokens = 900;
   const overhead = estimateTokens(`${args.system}\n${args.before}\n${args.after}`);
   let maxTokens = desiredMaxTokens;
-  let sourceTokenBudget = GROQ_ON_DEMAND_TPM - safety - maxTokens - overhead;
+  let sourceTokenBudget = totalBudget - safety - maxTokens - overhead;
 
   if (sourceTokenBudget < 250) {
-    maxTokens = Math.max(minimumMaxTokens, GROQ_ON_DEMAND_TPM - safety - overhead - 250);
-    sourceTokenBudget = GROQ_ON_DEMAND_TPM - safety - maxTokens - overhead;
+    maxTokens = Math.max(minimumMaxTokens, totalBudget - safety - overhead - 250);
+    sourceTokenBudget = totalBudget - safety - maxTokens - overhead;
   }
 
   if (sourceTokenBudget < 200 || maxTokens < 600) {
@@ -424,7 +432,7 @@ export function fitGroqRequest(args: {
   const truncated = args.source.length > maxChars;
   const source = truncated ? args.source.slice(0, maxChars) : args.source;
   const estimatedInputTokens = overhead + estimateTokens(source);
-  maxTokens = Math.min(maxTokens, GROQ_ON_DEMAND_TPM - safety - estimatedInputTokens);
+  maxTokens = Math.min(maxTokens, totalBudget - safety - estimatedInputTokens);
   if (maxTokens < 600) {
     throw new Error(
       'Le texte reste trop long pour le quota gratuit Groq (8 000 jetons par minute). Réduisez le PDF ou collez un extrait.'
@@ -434,7 +442,7 @@ export function fitGroqRequest(args: {
   return { source, maxTokens, estimatedInputTokens, truncated };
 }
 
-function groqPromptParts(input: GenerateLectureInput, isMcqFocused?: boolean): { before: string; after: string } {
+export function groqPromptParts(input: GenerateLectureInput, isMcqFocused?: boolean): { before: string; after: string } {
   return {
     before: `${getPromptTemplate(input)}
 
@@ -479,6 +487,70 @@ export function splitSource(source: string, chunkChars: number): string[] {
     offset = end;
   }
   return chunks;
+}
+
+const normTopic = (s: string) => s.toLocaleLowerCase('fr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+const cardWords = (s: string) => s.toLocaleLowerCase('fr').normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]{3,}/g) ?? [];
+const ASPECTS = ['diagnostic différentiel', 'facteurs de risque', 'épidémiologie', 'physiopathologie', 'surveillance', 'complications', 'prévention', 'pronostic', 'traitement', 'examens', 'bilan', 'clinique', 'définition', 'pièges', 'étiologies'] as const;
+const GENERIC_TOPIC_WORDS = new Set(['ictere', 'neonatal', 'infection', 'enfant', 'nouveau', 'ne', 'cours', 'pediatrie']);
+const cleanCardBullets = (value: string) => value.split(/\n• |\n|• /).map(x => x.trim()).filter(x => {
+  if (!x || /^[A-E]\s*[.)-]/i.test(x)) return false;
+  if (/^(revoir l'ensemble des notions|voir cours|points essentiels)\b/i.test(x)) return false;
+  if (/^(vous recevez|vous accueillez|un nouveau-ne de|un enfant de|cas clinique)\b/i.test(x)) return false;
+  return true;
+});
+function cardAspect(card: Lecture['cards'][number]): string {
+  const text = normTopic(`${card.topic ?? ''} ${card.q}`);
+  return ASPECTS.find(aspect => text.includes(normTopic(aspect))) ?? 'généralités';
+}
+function cardTopic(card: Lecture['cards'][number]): string {
+  const raw = (card.topic ?? card.q.replace(/[?:].*$/, '')).split(/\s*[:—-]\s*/)[0];
+  return normTopic(raw) || 'généralités';
+}
+/** Consolidate only cards that share a topic and an aspect. */
+export function mergePediatricCards(cards: Lecture['cards']): Lecture['cards'] {
+  const merged: Lecture['cards'] = [];
+  for (const card of cards) {
+    const bullets = cleanCardBullets(card.a);
+    if (!bullets.length) continue;
+    const topic = cardTopic(card), aspect = cardAspect(card);
+    // Frequent terms are treated as stop words when considering a topic label.
+    const counts = new Map<string, number>();
+    cards.forEach(c => new Set(cardWords(`${c.topic ?? ''} ${c.q}`)).forEach(w => counts.set(w, (counts.get(w) ?? 0) + 1)));
+    const common = new Set([...counts].filter(([, n]) => n >= Math.ceil(cards.length * .6)).map(([w]) => w));
+    const meaningful = topic.split(' ').filter(w => !GENERIC_TOPIC_WORDS.has(w) && !common.has(w));
+    const normalizedTopic = meaningful.length ? meaningful.join(' ') : topic;
+    const key = `${normalizedTopic}|${aspect}`;
+    let target = merged.find(item => (item as any).__mergeKey === key);
+    if (!target) {
+      const created = { ...card, topic: card.topic ?? topic, q: `${card.topic ?? topic} : ${aspect} ?`, a: '' } as any;
+      created.__mergeKey = key;
+      merged.push(created);
+    }
+    // Keep all facts: split groups at eight bullets, retaining topic/aspect.
+    for (const bullet of bullets) {
+      let bucket = merged.filter(item => (item as any).__mergeKey === key).at(-1)!;
+      let existing = cleanCardBullets(bucket.a);
+      if (existing.length >= 8) {
+        bucket = { ...card, topic: card.topic ?? topic, q: `${card.topic ?? topic} : ${aspect} (suite) ?`, a: '' } as any;
+        (bucket as any).__mergeKey = key;
+        merged.push(bucket);
+        existing = [];
+      }
+      if (!existing.includes(bullet)) bucket.a = [...existing, bullet].join('\n• ');
+    }
+  }
+  return merged.map((card, i) => { const { __mergeKey, ...clean } = card as any; return { ...clean, id: `c${i + 1}` }; });
+}
+
+export function findUncoveredPropositions(source: string, cards: Lecture['cards']): string[] {
+  const propositions = source.split('\n').filter((line) => /^[A-E]\.\s/.test(line)).map((line) => line.trim());
+  const corpus = cardWords(cards.map((card) => `${card.q} ${card.a} ${card.topic ?? ''}`).join(' '));
+  const words = new Set(corpus);
+  return propositions.filter((proposition) => {
+    const terms = cardWords(proposition).filter((term) => !['dans', 'avec', 'pour', 'chez', 'est', 'une', 'des', 'les', 'sur'].includes(term));
+    return terms.length > 0 && terms.filter((term) => !words.has(term)).length / terms.length > 0.6;
+  });
 }
 
 function mergeLectures(parts: Lecture[], input: GenerateLectureInput): Lecture {
@@ -550,11 +622,20 @@ async function requestGroqLecture(
   after: string,
   source: string,
   onProgress?: (message: string) => void,
+  topics: string[] = [],
+  audit = false,
 ): Promise<{ lecture: Lecture; warnings: string[] }> {
+  // Groq's JSON mode can reject an otherwise usable generation after its own
+  // output validator fails. Retry once in plain chat mode; the response still
+  // goes through extractJsonFromAiResponse and the lecture schema below.
+  let retryWithoutJsonMode = false;
   while (true) {
+    const topicDirective = topics.length ? `Topics déjà créés (réutilise-les si pertinent): ${topics.join(' ; ')}\n` : '';
+    const auditDirective = audit ? 'AUDIT DE COUVERTURE: crée uniquement les cartes qui couvrent les propositions fournies et ne sont pas déjà couvertes. N’inclus aucun fait nouveau.\n' : '';
+    const requestBefore = `${before}${topicDirective}${auditDirective}`;
     const fit = fitGroqRequest({
       system: GROQ_SYSTEM_PROMPT,
-      before,
+      before: requestBefore,
       after,
       source,
     });
@@ -571,9 +652,9 @@ async function requestGroqLecture(
         model,
         messages: [
           { role: 'system', content: GROQ_SYSTEM_PROMPT },
-          { role: 'user', content: `${before}${fit.source}${after}` },
+          { role: 'user', content: `${requestBefore}${fit.source}${after}` },
         ],
-        response_format: { type: 'json_object' },
+        ...(!retryWithoutJsonMode ? { response_format: { type: 'json_object' } } : {}),
         temperature: 0.2,
         max_tokens: fit.maxTokens,
       }),
@@ -604,6 +685,11 @@ async function requestGroqLecture(
 
     const tooLarge = response.status === 413 || /request too large/i.test(message);
     if (tooLarge) throw new GroqChunkingRequiredError();
+    if (!retryWithoutJsonMode && /failed to (?:validate|generate) json/i.test(message)) {
+      retryWithoutJsonMode = true;
+      onProgress?.('Groq a rejeté le format JSON structuré. Nouvelle tentative avec validation JSON locale…');
+      continue;
+    }
     if (response.status === 429) {
       const waitMatch = message.match(/try again in ([0-9.]+)s/i);
       const waitMs = Math.max(
@@ -638,13 +724,23 @@ export async function generateLectureWithGroq(
     after,
     source: input.text,
   });
-  const split = splitSource(input.text, probe.source.length);
+  const overheadTokens = probe.estimatedInputTokens - estimateTokens(probe.source);
+  const split = input.usePediatrieQcmBank
+    // Reserve completion, Groq safety margin and space for accumulated topics.
+    ? packPediatricQcmSource(input.text, overheadTokens, 2000, 6500)
+    : splitSource(input.text, probe.source.length);
   const warnings: string[] = [];
   if (split.length > 1) {
     warnings.push('Les sources ont été découpées en passages pour respecter le quota gratuit Groq (8 000 jetons par minute).');
   }
-  const lectures: Lecture[] = [];
-  let index = 0;
+  const storageKey = `lecture-progress:v2:${input.id}`;
+  let saved: { parts: string[]; index: number; lectures: Lecture[]; auditPasses?: number } | undefined;
+  try { saved = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(storageKey) || 'null') : undefined; } catch { saved = undefined; }
+  const lectures: Lecture[] = saved?.parts.join('') === split.join('') ? saved.lectures : [];
+  let index = saved?.parts.join('') === split.join('') ? saved.index : 0;
+  const resumedFromSavedParts = index > 0 && lectures.length > 0;
+  let auditPasses = saved?.parts.join('') === split.join('') ? (saved.auditPasses ?? 0) : 0;
+  const topics = () => [...new Set(lectures.flatMap((l) => l.cards.map((c) => c.topic).filter((x): x is string => Boolean(x))))];
   let requestCount = 0;
   while (index < split.length) {
     if (requestCount > 0) {
@@ -660,10 +756,21 @@ export async function generateLectureWithGroq(
     );
     requestCount += 1;
     try {
-      const result = await requestGroqLecture(input, apiKey, model, before, after, split[index], options.onProgress);
+      const result = await requestGroqLecture(input, apiKey, model, before, after, split[index], options.onProgress, topics());
       lectures.push(result.lecture);
       warnings.push(...result.warnings);
       index += 1;
+      if (input.usePediatrieQcmBank && (index % 3 === 0 || index === split.length) && auditPasses < 2) {
+        const covered = lectures.flatMap((lecture) => lecture.cards);
+        const propositions = findUncoveredPropositions(split.slice(0, index).join('\n\n'), covered);
+        if (propositions.length) {
+          options.onProgress?.(`Audit de couverture ${auditPasses + 1}/2 : ${propositions.length} propositions non couvertes…`);
+          const auditResult = await requestGroqLecture(input, apiKey, model, before, after, propositions.join('\n'), options.onProgress, topics(), true);
+          lectures.push(auditResult.lecture);
+          auditPasses += 1;
+        }
+      }
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, JSON.stringify({ parts: split, index, lectures, auditPasses })); } catch { /* storage may be unavailable */ }
     } catch (error) {
       if (!(error instanceof GroqChunkingRequiredError)) throw error;
 
@@ -677,9 +784,21 @@ export async function generateLectureWithGroq(
     }
   }
 
+  try { if (typeof localStorage !== 'undefined') localStorage.removeItem(storageKey); } catch { /* storage may be unavailable */ }
+  const combined = lectures.length === 1 ? lectures[0] : mergeLectures(lectures, input);
+  if (input.usePediatrieQcmBank) {
+    const beforeMerge = combined.cards;
+    const mergedCards = mergePediatricCards(beforeMerge);
+    const qcmCount = (input.text.match(/^\s*(?:QCM\s*)?\d+[.)]/gim) ?? []).length;
+    if (qcmCount && mergedCards.length < qcmCount * 0.6) {
+      warnings.push(`Fusion interrompue : ${mergedCards.length} cartes pour ${qcmCount} QCM (seuil minimal ${Math.ceil(qcmCount * 0.6)}). Cartes non fusionnées conservées.`);
+      combined.cards = beforeMerge;
+    } else combined.cards = mergedCards;
+  }
   return {
-    lecture: lectures.length === 1 ? lectures[0] : mergeLectures(lectures, input),
+    lecture: combined,
     warnings,
+    resumedFromSavedParts,
   };
 }
 
@@ -841,6 +960,11 @@ export async function generateLecture(
         qcmWarnings.push(`La banque QCM n’a pas pu être chargée : ${reason instanceof Error ? reason.message : String(reason)}.`);
       }
     }
+  }
+
+  if (input.usePediatrieQcmBank && !input.text.trim() && !fullQcmText.trim()) {
+    const detail = qcmWarnings.length ? ` ${qcmWarnings.join(' ')}` : '';
+    throw new Error(`Impossible de générer le cours : aucun QCM pédiatrique correspondant n’est disponible dans la banque intégrée.${detail}`);
   }
 
   if (provider === 'groq') {

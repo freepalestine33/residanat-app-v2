@@ -129,19 +129,17 @@ Retourne STRICTEMENT et UNIQUEMENT un objet JSON valide conforme à la structure
   ]
 }`;
 
-export const PEDIATRIE_QCM_BANK_INSTRUCTION = `RÈGLE PRIORITAIRE PÉDIATRIE — ces consignes remplacent les règles précédentes qui demandent de générer des quiz ou des vrai/faux. Une banque de QCM réels est déjà intégrée à l’application :
-- Produis uniquement les "keys" et les "cards" à partir du document fourni.
-- N’invente, ne reformule et n’extrais aucun QCM ni aucune affirmation vrai/faux.
-- Retourne obligatoirement "quiz": [] et "vf": [].
-- Traite tous les QCM réels présents dans le passage courant. Pour chacun, analyse l’énoncé, chaque proposition vraie et fausse, le statut du corrigé et toute explication disponible. Une proposition peut contenir plusieurs idées testables : sépare-les si cela améliore le rappel.
-- Transforme toutes les idées testables distinctes en cartes autosuffisantes, sans omettre pièges, exceptions, diagnostics différentiels, critères, chiffres, examens ni conduites à tenir explicitement présents. Une carte par idée quand nécessaire ; aucune limite globale de cartes sur l’ensemble de la génération.
-- Les points clés doivent servir de plan de révision dense et couvrir les grands axes testés. Les cartes doivent permettre de retrouver précisément les faits requis pour juger chaque proposition, y compris les propositions fausses et la raison de leur fausseté.
-- Utilise les QCM réels pour hiérarchiser les notions discriminantes et viser une couverture aussi complète que possible des questions de cette banque. Ne promets pas un score et n’affirme jamais comme certain un corrigé signalé comme incertain ou non vérifié. N’ajoute aucune information médicale absente des sources fournies.
-- Si le passage est trop dense pour une réponse complète, privilégie un sous-ensemble cohérent sans inventer ni compresser plusieurs faits en une carte vague ; le générateur redécoupera le passage si la réponse est tronquée.`;
+export const PEDIATRIE_QCM_BANK_INSTRUCTION = `RÈGLE PRIORITAIRE PÉDIATRIE. Une banque de QCM réels est déjà dans l’application :
+- Produis uniquement les "keys" et les "cards". Retourne obligatoirement "quiz": [] et "vf": [].
+- Chaque carte sert à répondre aux QCM : transforme chaque proposition (vraie ou fausse) des QCM du passage en fait à retenir. Pour une proposition fausse, écris le fait correct et signale le piège.
+- Une carte par notion précise (un critère, un seuil, un traitement, un examen, une complication…). Ne regroupe jamais tout un sujet en une seule carte. 1 à 6 bullets par carte.
+- Ne recopie pas les QCM et n’en invente aucun. Préserve tous les nombres, âges, seuils, doses et exceptions.
+- <extraits_cours> (si présent) vient du PDF du cours : utilise-le pour expliquer et compléter les notions testées.
+- Le corrigé marqué "(non vérifié)" est incertain : signale-le dans la carte. N’ajoute aucune information médicale absente des sources.`;
 
 function getPromptTemplate(input: GenerateLectureInput): string {
   return input.usePediatrieQcmBank
-    ? `Tu transformes une banque de QCM pédiatriques en cartes de révision, en français. Source seulement, aucune invention. Une carte par sujet/entité, question générale, 1 à 6 bullets (8 si dense). Préserve tous les nombres, âges, seuils, doses, exceptions et pièges. Réutilise les topics fournis quand ils conviennent. JSON strict: {"schema":1,"id":"...","name":"...","keys":[],"contrasts":[],"cards":[{"id":"c1","topic":"...","q":"... ?","bullets":["..."]}],"quiz":[],"vf":[]}\n\n${PEDIATRIE_QCM_BANK_INSTRUCTION}`
+    ? `Tu transformes une banque de QCM pédiatriques en cartes de révision, en français. Sources seulement, aucune invention. JSON strict: {"schema":1,"id":"...","name":"...","keys":[],"contrasts":[],"cards":[{"id":"c1","topic":"...","q":"... ?","bullets":["..."]}],"quiz":[],"vf":[]}\n\n${PEDIATRIE_QCM_BANK_INSTRUCTION}`
     : MEDICAL_AI_PROMPT_TEMPLATE;
 }
 
@@ -373,6 +371,13 @@ export async function generateLectureWithGemini(
   return { lecture, warnings: [] };
 }
 
+const PEDIATRIC_RESPONSE_TOKENS = 3200;
+const PEDIATRIC_TOTAL_TOKENS = 7500;
+/** Cards wanted for one whole lecture, shared between the passages. */
+export const PEDIATRIC_TARGET_CARDS = 40;
+/** A longer wait than this means the daily quota is used up. */
+const GROQ_MAX_WAIT_MS = 5 * 60_000;
+
 /** Free on-demand budget for gpt-oss-120b and gpt-oss-20b. One request cannot exceed it. */
 export const GROQ_ON_DEMAND_TPM = 8000;
 
@@ -410,8 +415,8 @@ export function fitGroqRequest(args: {
   // Pediatric cards need a much smaller completion than the generic lecture
   // schema. Reserve that response first, then give the source the remainder.
   const pediatric = args.after.includes('cartes demandés');
-  const desiredMaxTokens = pediatric ? 1100 : 3200;
-  const totalBudget = pediatric ? 6500 : GROQ_ON_DEMAND_TPM;
+  const desiredMaxTokens = pediatric ? PEDIATRIC_RESPONSE_TOKENS : 3200;
+  const totalBudget = pediatric ? PEDIATRIC_TOTAL_TOKENS : GROQ_ON_DEMAND_TPM;
   const minimumMaxTokens = 900;
   const overhead = estimateTokens(`${args.system}\n${args.before}\n${args.after}`);
   let maxTokens = desiredMaxTokens;
@@ -553,6 +558,47 @@ export function findUncoveredPropositions(source: string, cards: Lecture['cards'
   });
 }
 
+/** Drop exact repeats only: merging by topic collapsed whole lectures into a few cards. */
+function dedupeCards(cards: Lecture['cards']): Lecture['cards'] {
+  const seen = new Set<string>();
+  return cards.filter((card) => {
+    const key = cardWords(`${card.q} ${card.a}`).join(' ');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).map((card, i) => ({ ...card, id: `c${i + 1}` }));
+}
+
+/** Lecture excerpts that share the most words with a passage of QCMs. */
+function relevantExcerpts(course: string, qcms: string, maxChars: number): string {
+  const wanted = new Set(cardWords(qcms).filter((w) => w.length > 4));
+  const picked = splitSource(course, 500)
+    .map((text, order) => ({ text, order, score: new Set(cardWords(text).filter((w) => wanted.has(w))).size }))
+    .sort((a, b) => b.score - a.score);
+  const kept: typeof picked = [];
+  let size = 0;
+  for (const excerpt of picked) {
+    if (size + excerpt.text.length > maxChars) continue;
+    kept.push(excerpt);
+    size += excerpt.text.length;
+  }
+  return kept.sort((a, b) => a.order - b.order).map((e) => e.text.trim()).join('\n');
+}
+
+/** One request per QCM passage, each with the matching parts of the PDF, so a long PDF adds no waiting. */
+export function buildPediatricPassages(source: string, overheadTokens: number): string[] {
+  const course = source.match(/<cours_professeur>\n([\s\S]*?)\n<\/cours_professeur>/)?.[1]?.trim() ?? '';
+  const qcms = source.replace(/<cours_professeur>\n[\s\S]*?\n<\/cours_professeur>/, '').trim();
+  // 500 safety margin + 300 for the topic list.
+  const room = PEDIATRIC_TOTAL_TOKENS - PEDIATRIC_RESPONSE_TOKENS - overheadTokens - 800;
+  const chars = Math.floor(room * 2.5);
+  if (!qcms) return splitSource(course, chars);
+  const excerptChars = course ? Math.floor(chars * 0.35) : 0;
+  const parts = packPediatricQcmSource(qcms, 0, 0, Math.floor((chars - excerptChars) / 2.5));
+  if (!course) return parts;
+  return parts.map((part) => `${part}\n\n<extraits_cours>\n${relevantExcerpts(course, part, excerptChars)}\n</extraits_cours>`);
+}
+
 function mergeLectures(parts: Lecture[], input: GenerateLectureInput): Lecture {
   const cards: Lecture['cards'] = [];
   const quiz: Lecture['quiz'] = [];
@@ -657,6 +703,8 @@ async function requestGroqLecture(
         ...(!retryWithoutJsonMode ? { response_format: { type: 'json_object' } } : {}),
         temperature: 0.2,
         max_tokens: fit.maxTokens,
+        // Hidden reasoning counts against max_tokens and left room for only a few cards.
+        ...(model.startsWith('openai/gpt-oss') ? { reasoning_effort: 'low' } : {}),
       }),
     });
 
@@ -691,11 +739,13 @@ async function requestGroqLecture(
       continue;
     }
     if (response.status === 429) {
-      const waitMatch = message.match(/try again in ([0-9.]+)s/i);
-      const waitMs = Math.max(
-        GROQ_REQUEST_INTERVAL_MS,
-        waitMatch ? Math.ceil(Number(waitMatch[1]) * 1000) + 750 : 0,
-      );
+      // Groq writes waits like "12.5s", "7m12.5s" or "1h2m3s".
+      const wait = message.match(/try again in (?:(\d+)h)?(?:(\d+)m(?!s))?(?:([0-9.]+)s)?/i);
+      const seconds = Number(wait?.[1] ?? 0) * 3600 + Number(wait?.[2] ?? 0) * 60 + Number(wait?.[3] ?? 0);
+      const waitMs = Math.max(GROQ_REQUEST_INTERVAL_MS, seconds ? Math.ceil(seconds * 1000) + 750 : 0);
+      if (waitMs > GROQ_MAX_WAIT_MS || /tokens per day|requests per day/i.test(message)) {
+        throw new Error(`Quota journalier Groq atteint. Réessayez plus tard${seconds ? ` (dans environ ${Math.ceil(seconds / 60)} min)` : ''} : les passages déjà générés sont conservés.`);
+      }
       onProgress?.(`Limite Groq atteinte : nouvelle tentative dans ${Math.ceil(waitMs / 1000)} s… La génération reprendra automatiquement.`);
       await sleep(waitMs);
       continue;
@@ -726,20 +776,18 @@ export async function generateLectureWithGroq(
   });
   const overheadTokens = probe.estimatedInputTokens - estimateTokens(probe.source);
   const split = input.usePediatrieQcmBank
-    // Reserve completion, Groq safety margin and space for accumulated topics.
-    ? packPediatricQcmSource(input.text, overheadTokens, 2000, 6500)
+    ? buildPediatricPassages(input.text, overheadTokens)
     : splitSource(input.text, probe.source.length);
   const warnings: string[] = [];
   if (split.length > 1) {
     warnings.push('Les sources ont été découpées en passages pour respecter le quota gratuit Groq (8 000 jetons par minute).');
   }
   const storageKey = `lecture-progress:v2:${input.id}`;
-  let saved: { parts: string[]; index: number; lectures: Lecture[]; auditPasses?: number } | undefined;
+  let saved: { parts: string[]; index: number; lectures: Lecture[] } | undefined;
   try { saved = typeof localStorage !== 'undefined' ? JSON.parse(localStorage.getItem(storageKey) || 'null') : undefined; } catch { saved = undefined; }
   const lectures: Lecture[] = saved?.parts.join('') === split.join('') ? saved.lectures : [];
   let index = saved?.parts.join('') === split.join('') ? saved.index : 0;
   const resumedFromSavedParts = index > 0 && lectures.length > 0;
-  let auditPasses = saved?.parts.join('') === split.join('') ? (saved.auditPasses ?? 0) : 0;
   const topics = () => [...new Set(lectures.flatMap((l) => l.cards.map((c) => c.topic).filter((x): x is string => Boolean(x))))];
   let requestCount = 0;
   while (index < split.length) {
@@ -756,21 +804,13 @@ export async function generateLectureWithGroq(
     );
     requestCount += 1;
     try {
-      const result = await requestGroqLecture(input, apiKey, model, before, after, split[index], options.onProgress, topics());
+      const result = await requestGroqLecture(input, apiKey, model, before, input.usePediatrieQcmBank
+        ? after.replace('les cartes demandés', `les cartes demandés (vise ${Math.ceil(PEDIATRIC_TARGET_CARDS / split.length)} cartes distinctes pour ce passage, davantage si nécessaire)`)
+        : after, split[index], options.onProgress, topics());
       lectures.push(result.lecture);
       warnings.push(...result.warnings);
       index += 1;
-      if (input.usePediatrieQcmBank && (index % 3 === 0 || index === split.length) && auditPasses < 2) {
-        const covered = lectures.flatMap((lecture) => lecture.cards);
-        const propositions = findUncoveredPropositions(split.slice(0, index).join('\n\n'), covered);
-        if (propositions.length) {
-          options.onProgress?.(`Audit de couverture ${auditPasses + 1}/2 : ${propositions.length} propositions non couvertes…`);
-          const auditResult = await requestGroqLecture(input, apiKey, model, before, after, propositions.join('\n'), options.onProgress, topics(), true);
-          lectures.push(auditResult.lecture);
-          auditPasses += 1;
-        }
-      }
-      try { if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, JSON.stringify({ parts: split, index, lectures, auditPasses })); } catch { /* storage may be unavailable */ }
+      try { if (typeof localStorage !== 'undefined') localStorage.setItem(storageKey, JSON.stringify({ parts: split, index, lectures })); } catch { /* storage may be unavailable */ }
     } catch (error) {
       if (!(error instanceof GroqChunkingRequiredError)) throw error;
 
@@ -787,13 +827,9 @@ export async function generateLectureWithGroq(
   try { if (typeof localStorage !== 'undefined') localStorage.removeItem(storageKey); } catch { /* storage may be unavailable */ }
   const combined = lectures.length === 1 ? lectures[0] : mergeLectures(lectures, input);
   if (input.usePediatrieQcmBank) {
-    const beforeMerge = combined.cards;
-    const mergedCards = mergePediatricCards(beforeMerge);
-    const qcmCount = (input.text.match(/^\s*(?:QCM\s*)?\d+[.)]/gim) ?? []).length;
-    if (qcmCount && mergedCards.length < qcmCount * 0.6) {
-      warnings.push(`Fusion interrompue : ${mergedCards.length} cartes pour ${qcmCount} QCM (seuil minimal ${Math.ceil(qcmCount * 0.6)}). Cartes non fusionnées conservées.`);
-      combined.cards = beforeMerge;
-    } else combined.cards = mergedCards;
+    combined.cards = dedupeCards(combined.cards);
+    const uncovered = findUncoveredPropositions(input.text, combined.cards).length;
+    if (uncovered) warnings.push(`${uncovered} propositions de QCM semblent peu couvertes par les cartes (estimation par mots-clés) : vérifiez avec la banque QCM.`);
   }
   return {
     lecture: combined,

@@ -382,6 +382,18 @@ describe('aiLectureGenerator', () => {
     });
   });
 
+  it('keeps one request per QCM passage and adds matching PDF excerpts', async () => {
+    const { buildPediatricPassages } = await import('./aiLectureGenerator');
+    const qcm = (i: number) => `[sujet ${i}]\nQuestion ${i} sur la bilirubine ?\n${'A. proposition détaillée. '.repeat(40)}`;
+    const qcms = Array.from({ length: 30 }, (_, i) => qcm(i)).join('\n\n');
+    const course = `${'La bilirubine libre est neurotoxique. '.repeat(30)}${'Texte sans rapport. '.repeat(2000)}`;
+    const alone = buildPediatricPassages(qcms, 700);
+    const parts = buildPediatricPassages(`<cours_professeur>\n${course}\n</cours_professeur>\n\n${qcms}`, 700);
+    expect(parts.length).toBeLessThan(alone.length * 2);
+    expect(parts.every((p) => p.includes('neurotoxique') && p.length <= (7500 - 3200 - 700 - 800) * 2.5 + 100)).toBe(true);
+    for (let i = 0; i < 30; i++) expect(parts.join('\n')).toContain(`Question ${i} sur`);
+  });
+
   it('offers only propositions not already represented by generated cards', () => {
     expect(findUncoveredPropositions('A. Infection présente\nB. Dose 10 mg/kg', [
       { id: 'c1', type: 'basic', topic: 'Infection', q: 'Infection ?', a: 'Infection présente.' },
@@ -401,11 +413,10 @@ describe('aiLectureGenerator', () => {
     // Derive the same deterministic chunks used by generation, then checkpoint after part one.
     const beforeAfter = (await import('./aiLectureGenerator')).groqPromptParts(input);
     const fit = fitGroqRequest({ system: 'Tu es un expert en pédagogie médicale et en QCM de résidanat. Priorité aux pièges et aux notions qui tombent en examen. Tu réponds obligatoirement par un JSON valide.', ...beforeAfter, source: text });
-    const { packPediatricQcmSource } = await import('./pediatricGeneration');
-    const overhead = fit.estimatedInputTokens - Math.ceil(fit.source.length / 2.5);
-    const parts = packPediatricQcmSource(text, overhead, 2000, 6500);
+    const { buildPediatricPassages } = await import('./aiLectureGenerator');
+    const parts = buildPediatricPassages(text, fit.estimatedInputTokens - Math.ceil(fit.source.length / 2.5));
     expect(parts.length).toBeGreaterThan(1);
-    storage.set('lecture-progress:v2:resume_test', JSON.stringify({ parts, index: 1, lectures: [existing], auditPasses: 0 }));
+    storage.set('lecture-progress:v2:resume_test', JSON.stringify({ parts, index: 1, lectures: [existing] }));
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ cards: [{ id: 'c1', topic: 'Suite', q: 'Suite ?', bullets: ['Fait après reprise'] }], quiz: [], vf: [] }) } }] }), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
     const result = await generateLectureWithGroq(input, { apiKey: 'mock-key' });

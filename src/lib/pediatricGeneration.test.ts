@@ -57,7 +57,7 @@ describe('pure pediatric source packing', () => {
     const oldCharsPerPart = Math.floor(oldSourceTokens * 2.5);
     const oldPartCount = Math.ceil(legacy.length / oldCharsPerPart);
     expect(oldMaxTokens).toBe(3200);
-    expect(oldPartCount).toBe(9);
+    expect(oldPartCount).toBe(7);
     console.log(`legacy from git budget values: ${legacy.length} chars; overhead ${overhead}; response reserve ${completion}; source budget ${oldSourceTokens} tokens; parts ${oldPartCount}`);
   });
 });

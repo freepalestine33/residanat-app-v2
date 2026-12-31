@@ -259,8 +259,8 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
 
       // Step 1: Extract text
       let textContent = '';
-      const preferPastedText = !usesPediatrieQcmBank && (useManualText || !selectedFile) && pastedText.length > 0;
-      if (usesPediatrieQcmBank) {
+      const preferPastedText = (useManualText || !selectedFile) && pastedText.length > 0;
+      if (usesPediatrieQcmBank && !selectedFile) {
         setStepMessage('Chargement de la banque QCM de pédiatrie…');
       } else if (preferPastedText) {
         textContent = pastedText;
@@ -310,7 +310,7 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
         localStorage.removeItem(`lecture-progress:v2:${id}`);
         setResumeNotice(null);
       }
-      setGeneratedPdfFile(preferPastedText || usesPediatrieQcmBank ? null : selectedFile);
+      setGeneratedPdfFile(preferPastedText ? null : selectedFile);
       setWarnings(result.warnings);
       setQcmQuestionCount(result.qcmQuestionsIncluded ?? null);
     } catch (err) {
@@ -717,14 +717,6 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
             </div>
 
             {/* Document Source: PDF or Text */}
-            {isPediatrieTarget ? (
-              <div className="ai-lecture-source">
-                <span className="field-label">Source du cours</span>
-                <p className="muted" style={{ margin: '0.4rem 0 0', fontSize: '0.85rem' }}>
-                  Les cartes seront générées à partir des QCM réels de la banque intégrée pour ce chapitre. Aucun PDF ni texte à fournir.
-                </p>
-              </div>
-            ) : (
             <div className="ai-lecture-source">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
                 <span className="field-label" style={{ margin: 0 }}>Source du document</span>
@@ -817,8 +809,12 @@ export const AiLectureGeneratorModal: React.FC<AiLectureGeneratorModalProps> = (
                   )}
                 </div>
               )}
+              {isPediatrieTarget && (
+                <p className="muted" style={{ margin: '0.4rem 0 0', fontSize: '0.85rem' }}>
+                  PDF facultatif : les cartes partent des QCM réels du chapitre, complétés par les passages utiles de votre cours.
+                </p>
+              )}
             </div>
-            )}
 
             {/* Mode & AI Key Config */}
             <div className="ai-lecture-fields ai-lecture-fields--two">

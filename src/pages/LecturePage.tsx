@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, BookOpenText, Check, Clipboard, Layers3, ListChecks, Pencil, RotateCcw, StickyNote, X } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, BookOpenText, Check, Clipboard, Layers3, ListChecks, Pencil, RotateCcw, StickyNote, Trash2, X } from 'lucide-react';
 import { Header } from '../components/layout/Header';
 import { TabBar } from '../components/layout/TabBar';
 import { coreTabs } from '../components/layout/tabs';
@@ -25,6 +25,7 @@ import { NoteMemo } from '../components/ui/NoteMemo';
 import { isPhotoLink, PhotoLinkPreview } from '../components/ui/PhotoLinkPreview';
 import { NoteVideoList } from '../components/ui/NoteVideos';
 import { CARDS_UPDATED_EVENT } from '../lib/customCards';
+import { deleteGeneratedLecture } from '../lib/userLectureActions';
 import { loadLegacyNotes, type LegacyNote } from '../lib/legacyNotes';
 import { readLecturePosition, readLectureSection, saveLecturePosition, saveLectureSection } from '../lib/lectureProgress';
 import type { Lecture } from '../lib/schema';
@@ -86,6 +87,9 @@ export default function LecturePage() {
   const [keysDraft, setKeysDraft] = useState('');
   const [keysEditable, setKeysEditable] = useState(false);
   const [keysSaving, setKeysSaving] = useState(false);
+  const navigate = useNavigate();
+  const [deletingLecture, setDeletingLecture] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [keysError, setKeysError] = useState('');
   const [uploadedPdf, setUploadedPdf] = useState<{ url: string; name?: string } | null>(null);
   const [pdfError, setPdfError] = useState('');
@@ -155,6 +159,7 @@ export default function LecturePage() {
     setEditingKeys(false);
     setKeysEditable(false);
     setKeysError('');
+    setDeleteError('');
     setUploadedPdf(null);
     setPdfError('');
     setError('');
@@ -213,6 +218,24 @@ export default function LecturePage() {
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
     };
   }, [id]);
+
+  const deleteGenerated = async () => {
+    if (!lecture || deletingLecture) return;
+    const confirmed = window.confirm(
+      `Supprimer le cours généré « ${lecture.name} » ? Toutes ses cartes (y compris celles que vous avez ajoutées ou modifiées) et ses points clés seront supprimés de vos appareils synchronisés. Vous pourrez ensuite le générer à nouveau.`,
+    );
+    if (!confirmed) return;
+    setDeleteError('');
+    setDeletingLecture(true);
+    try {
+      await deleteGeneratedLecture(lecture.id);
+      navigate('/lectures');
+    } catch (reason) {
+      setDeleteError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setDeletingLecture(false);
+    }
+  };
 
   const saveLectureKeys = async () => {
     if (!lecture || keysSaving) return;
@@ -538,6 +561,13 @@ export default function LecturePage() {
         {section === 'cards' && (
           <section aria-label="Flashcards du cours">
             <p className="muted section-intro">Révélez la réponse, puis choisissez une difficulté pour la planifier avec FSRS.</p>
+            {keysEditable && <>
+              <button type="button" className="course-delete" disabled={deletingLecture} onClick={() => void deleteGenerated()}>
+                <Trash2 size={14} aria-hidden="true" />
+                {deletingLecture ? 'Suppression…' : 'Supprimer et régénérer'}
+              </button>
+              {deleteError && <p className="notice error" role="alert">Impossible de supprimer le cours : {deleteError}</p>}
+            </>}
             {lecture.cards.length === 0 && <>
               <p className="panel muted">Aucune carte dans ce cours. Ajoutez votre première carte avec le bouton de création.</p>
               <CardAddControl lectureId={lecture.id} label={lecture.name} />
